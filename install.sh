@@ -7,7 +7,9 @@ DRY_RUN=0
 UPDATE_WINE=0
 UPDATE_ONLY=0
 _ESYNC_RESTART=0
+SETUP_ARG=""      # ./install.sh [options] [Celsys setup, the folder it lies in, or its URL]
 for arg in "$@"; do
+    [[ "$arg" != -* ]] && SETUP_ARG="$arg"
     [[ "$arg" == "--verbose"         || "$arg" == "-v" ]] && VERBOSE=1
     [[ "$arg" == "--skip-winetricks" || "$arg" == "-s" ]] && SKIP_WINETRICKS=1
     [[ "$arg" == "--dry-run"         || "$arg" == "-n" ]] && DRY_RUN=1
@@ -118,6 +120,56 @@ CSP_INSTALL_PATH="$WINEPREFIX/drive_c/Program Files/CELSYS/CLIP STUDIO 1.5/CLIP 
 STUDIO_EXE="$WINEPREFIX/drive_c/Program Files/CELSYS/CLIP STUDIO 1.5/CLIP STUDIO/CLIPStudio.exe"
 SYS32="$WINEPREFIX/drive_c/windows/system32"
 LOG_FILE="${DOWNLOAD_DIR}/csp-install.log"
+
+# the setup lets people choose another folder
+_locate_csp() {
+    local found
+    [[ -f "$CSP_INSTALL_PATH" ]] || {
+        found="$(find "$WINEPREFIX/drive_c" -iname CLIPStudioPaint.exe -type f 2>/dev/null | head -n1)"
+        [[ -z "$found" ]] || CSP_INSTALL_PATH="$found"
+    }
+    [[ -f "$STUDIO_EXE" ]] || {
+        found="$(find "$WINEPREFIX/drive_c" -iname CLIPStudio.exe -type f 2>/dev/null | head -n1)"
+        [[ -z "$found" ]] || STUDIO_EXE="$found"
+    }
+    [[ -f "$CSP_INSTALL_PATH" ]]
+}
+
+# The setup as people name it: in quotes, with ~, dragged into the terminal, or the folder it lies in
+_find_setup() {
+    local p="$1"
+    p="${p#"${p%%[![:space:]]*}"}"
+    p="${p%"${p##*[![:space:]]}"}"
+    [[ "$p" == \'*\' || "$p" == \"*\" ]] && p="${p:1:${#p}-2}"
+    p="${p#file://}"
+    [[ "$p" == "~/"* ]] && p="$HOME/${p:2}"
+    [[ -e "$p" ]] || p="${p//\\/}"
+    if [[ -d "$p" ]]; then
+        p="$(find "$p" -maxdepth 3 -type f -iname '*setup*.exe' 2>/dev/null | sort -V | tail -n1)"
+    fi
+    [[ -f "$p" ]] && realpath "$p"
+}
+
+_is_program() { [[ "$(head -c2 "$1" 2>/dev/null | tr -d '\0')" == MZ ]]; }
+
+# sets CSP_URL and CSP_EXE_NAME, or CSP_SETUP for a file on this computer
+_use_setup() {
+    if [[ "$1" == http://* || "$1" == https://* ]]; then
+        # Celsys' short links (.../gd?id=csp-install-win_v2) lead to the file; Wine cannot open a name with a question mark
+        CSP_URL="$(curl -fsSIL -o /dev/null -w '%{url_effective}' "$1" 2>/dev/null)" || CSP_URL="$1"
+        CSP_EXE_NAME="${CSP_URL%%[?#]*}"
+        CSP_EXE_NAME="${CSP_EXE_NAME##*/}"
+        [[ "$CSP_EXE_NAME" =~ ^[A-Za-z0-9._-]+\.exe$ ]] || CSP_EXE_NAME="CSP_$(cksum <<< "$1" | cut -d' ' -f1)_setup.exe"
+    elif CSP_SETUP="$(_find_setup "$1")"; then
+        _is_program "$CSP_SETUP" || { echo "  not a Windows program: $CSP_SETUP"; return 1; }
+        CSP_EXE_NAME="$(basename "$CSP_SETUP")"
+        echo "  using $CSP_SETUP"
+    else
+        echo "  no setup found: $1"
+        return 1
+    fi
+    CSP_VERSION="custom"
+}
 
 # helpers
 run() {
@@ -1058,7 +1110,7 @@ if [[ $UPDATE_ONLY -eq 1 ]]; then
     if [[ ! -d "$WINE_DIR" ]]; then
         die "Wine not found at $WINE_DIR — run a full install first"
     fi
-    if [[ ! -f "$CSP_INSTALL_PATH" ]]; then
+    if ! _locate_csp; then
         die "CSP not found at $CSP_INSTALL_PATH — run a full install first"
     fi
 
@@ -1101,6 +1153,10 @@ echo -e "      /'\_   _/\`\\  ${DIM}once or twice to install packages${RESET}"
 echo -e "      \___)=(___/  ${DIM}and set system limits.${RESET}"
 echo ""
 echo ""
+CSP_VERSION="" CSP_URL="" CSP_EXE_NAME="" CSP_SETUP=""
+if [[ -n "$SETUP_ARG" ]]; then
+    _use_setup "$SETUP_ARG" || die "nothing to install from"
+else
 echo -e "  ${BOLD}Which version of Clip Studio Paint?${RESET}"
 echo "    1) 5.1.2 (latest)"
 echo "    2) 5.0.4 (perpetual)"
@@ -1111,10 +1167,9 @@ echo "    6) 3.0.8 (perpetual)"
 echo "    7) 2.3.4"
 echo "    8) 2.0.6 (perpetual)"
 echo "    9) 1.13.2"
-echo "    10) custom installer path or URL"
+echo "    10) a setup you already have, or a URL"
 echo ""
 
-CSP_VERSION="" CSP_URL="" CSP_EXE_NAME=""
 while true; do
     read -rp "  choice [1]: " choice </dev/tty
     choice="${choice:-1}"
@@ -1129,26 +1184,13 @@ while true; do
         8) CSP_VERSION="206"; break ;;
         9) CSP_VERSION="1132"; break ;;
         10)
-            read -rp "  path or URL: " custom </dev/tty
-            if [[ "$custom" == http* ]]; then
-                CSP_URL="$custom"
-                CSP_EXE_NAME="$(basename "$custom")"
-                CSP_VERSION="custom"
-            elif [[ -f "$custom" ]]; then
-                CSP_EXE_NAME="$(basename "$custom")"
-                if [[ $DRY_RUN -eq 0 ]]; then
-                    mkdir -p "$DOWNLOAD_DIR"
-                    cp "$(realpath "$custom")" "$DOWNLOAD_DIR/$CSP_EXE_NAME"
-                fi
-                CSP_URL=""
-                CSP_VERSION="custom"
-            else
-                echo "  file not found: $custom"; continue
-            fi
+            read -rp "  the setup, the folder it lies in, or a URL: " custom </dev/tty
+            _use_setup "$custom" || continue
             break ;;
         *) echo "  pick 1-10" ;;
     esac
 done
+fi
 
 if [[ "$CSP_VERSION" != "custom" ]]; then
     CSP_URL="https://vd.clipstudio.net/clipcontent/paint/app/${CSP_VERSION}/CSP_${CSP_VERSION}w_setup.exe"
@@ -1207,7 +1249,12 @@ _need_wine=0
 [[ ! -x "$WINE_BIN" ]] && _need_wine=1
 
 if [[ -n "${CSP_URL:-}" ]]; then
-    download_progress "Clip Studio Paint" "$CSP_URL" "$DOWNLOAD_DIR/$CSP_EXE_NAME"
+    CSP_SETUP="$DOWNLOAD_DIR/$CSP_EXE_NAME"
+    download_progress "Clip Studio Paint" "$CSP_URL" "$CSP_SETUP"
+    if [[ $DRY_RUN -eq 0 ]] && ! _is_program "$CSP_SETUP"; then
+        rm -f "$CSP_SETUP"
+        die "what came from $CSP_URL is not a Windows program"
+    fi
 else
     ok "Clip Studio Paint (local file)"
 fi
@@ -1431,9 +1478,9 @@ else
     read -rp "press enter to continue..." </dev/tty
     info "CSP installer running, come back when done..."
     env WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d" \
-        wine "$DOWNLOAD_DIR/$CSP_EXE_NAME" >> "$LOG_FILE" 2>&1 &
+        wine "$CSP_SETUP" >> "$LOG_FILE" 2>&1 &
     wait $! || die "CSP installer failed"
-    [[ -f "$CSP_INSTALL_PATH" ]] || die "CSP not found after install, did you complete the installer?"
+    _locate_csp || die "CSP not found after install, did you complete the installer?"
 
     find "$HOME/.local/share/applications" -name "*CLIP STUDIO PAINT*.desktop" -delete 2>/dev/null || true
     find "$HOME/Desktop" -name "*CLIP STUDIO PAINT*.desktop" -delete 2>/dev/null || true
