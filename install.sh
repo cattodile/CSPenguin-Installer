@@ -103,6 +103,11 @@ FREETYPE_VERSION="2.13.2"
 FREETYPE_URL="https://archive.archlinux.org/packages/f/freetype2/freetype2-${FREETYPE_VERSION}-1-x86_64.pkg.tar.zst"
 FREETYPE32_URL="https://archive.archlinux.org/packages/l/lib32-freetype2/lib32-freetype2-${FREETYPE_VERSION}-1-x86_64.pkg.tar.zst"
 WEBVIEW2_URL="https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/76eb3dc4-7851-45b7-a392-460523b0e2bb/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+# what these files were when they were tested; a broken or exchanged download is not used
+WINE_SHA="b98761339edb5cf9a3f622fa08de2d4b453ab96e2b5d8a612aa3687ea6ec523f"
+FREETYPE_SHA="3aed203838743a8bb5117d0fdce2e394a1d3af6ead0f8741e35354f19a0780d8"
+FREETYPE32_SHA="304e16a9358c377de613352b62f0f9bb2ddb6e9227f1528d59caa01cad9df87a"
+WEBVIEW2_SHA="9f4b90be849ee2fdb1260ff5236bd0faffc5b3e5b48113918ddc6ab031ebbb9e"
 WINETRICKS_URL="https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
 GECKO_VERSION="2.47.4"
 GECKO_URL="https://dl.winehq.org/wine/wine-gecko/${GECKO_VERSION}/wine-gecko-${GECKO_VERSION}-x86_64.msi"
@@ -185,6 +190,8 @@ run() {
     return "$_rc"
 }
 
+_sha_ok() { [[ -z "$2" || "$(sha256sum "$1" | cut -d' ' -f1)" == "$2" ]]; }
+
 GH_RAW="https://raw.githubusercontent.com/parka6060/CSPenguin-Installer/main"
 
 fetch_asset() {
@@ -202,7 +209,11 @@ fetch_asset() {
 
 ensure_asset() {
     local rel="$1" dest="$2"
-    if [[ ! -f "$dest" ]]; then
+    # run through curl: SCRIPT_DIR is the download cache, and what lies there is from an earlier version
+    if [[ "$SCRIPT_DIR" == "$DOWNLOAD_DIR" && $DRY_RUN -eq 0 && -f "$dest" ]]; then
+        wget -q -O "$dest.part" "$GH_RAW/$rel" 2>/dev/null && [[ -s "$dest.part" ]] && mv "$dest.part" "$dest"
+        rm -f "$dest.part"
+    elif [[ ! -f "$dest" ]]; then
         fetch_asset "$rel" "$dest"
     fi
 }
@@ -406,14 +417,15 @@ wait_for() {
     ok "$msg"
 }
 
+# NAME URL FILE [SHA256]
 download_progress() {
-    local name="$1" url="$2" dest="$3"
-    if [[ -f "$dest" && -s "$dest" ]]; then
-        ok "$name (cached)"
-        return
-    fi
+    local name="$1" url="$2" dest="$3" sha="${4:-}"
     if [[ $DRY_RUN -eq 1 ]]; then
         ok "$name (dry run)"
+        return
+    fi
+    if [[ -f "$dest" && -s "$dest" ]] && _sha_ok "$dest" "$sha"; then
+        ok "$name (cached)"
         return
     fi
     local total
@@ -423,6 +435,7 @@ download_progress() {
     local tmp="${dest}.part"
     if [[ -z "$total" ]] || ! [[ "$total" =~ ^[0-9]+$ ]] || [[ "$total" -eq 0 ]]; then
         wait_for "$name" wget -q --timeout=30 --tries=3 -O "$tmp" "$url"
+        _sha_ok "$tmp" "$sha" || die "$name: the download is not the expected file ($url)"
         mv "$tmp" "$dest"
         return
     fi
@@ -445,6 +458,7 @@ download_progress() {
     wait "$pid" || die "download failed: $name"
     printf "\r  ${TEAL}│${RESET}   ${AMBER}%s${RESET} 100%%  %dMB/%dMB  \n" \
         "$(printf '█%.0s' $(seq 1 $bw))" "$((total / 1048576))" "$((total / 1048576))"
+    _sha_ok "$tmp" "$sha" || die "$name: the download is not the expected file ($url)"
     mv "$tmp" "$dest"
     ok "$name"
 }
@@ -714,16 +728,8 @@ _bundle_freetype() {
     local _freetype_tar="$DOWNLOAD_DIR/freetype2-${FREETYPE_VERSION}-1-x86_64.pkg.tar.zst"
     local _freetype32_tar="$DOWNLOAD_DIR/lib32-freetype2-${FREETYPE_VERSION}-1-x86_64.pkg.tar.zst"
     local _extract_dir
-    if [[ ! -f "$_freetype_tar" ]]; then
-        download_progress "FreeType ${FREETYPE_VERSION}" "$FREETYPE_URL" "$_freetype_tar"
-    else
-        ok "FreeType ${FREETYPE_VERSION} (cached)"
-    fi
-    if [[ ! -f "$_freetype32_tar" ]]; then
-        download_progress "FreeType ${FREETYPE_VERSION} (32-bit)" "$FREETYPE32_URL" "$_freetype32_tar"
-    else
-        ok "FreeType ${FREETYPE_VERSION} 32-bit (cached)"
-    fi
+    download_progress "FreeType ${FREETYPE_VERSION}" "$FREETYPE_URL" "$_freetype_tar" "$FREETYPE_SHA"
+    download_progress "FreeType ${FREETYPE_VERSION} (32-bit)" "$FREETYPE32_URL" "$_freetype32_tar" "$FREETYPE32_SHA"
     info "bundling FreeType ${FREETYPE_VERSION} (32-bit + 64-bit)..."
     rm -rf "$FREETYPE_DIR"
     mkdir -p "$FREETYPE_DIR/lib64" "$FREETYPE_DIR/lib32"
@@ -1029,10 +1035,9 @@ if [[ $UPDATE_WINE -eq 1 ]]; then
         fi
 
         # download the supported Wine build
-        _wine_url="https://github.com/Kron4ek/Wine-Builds/releases/download/${WINE_VERSION}/wine-${WINE_VERSION}-amd64.tar.xz"
         _wine_tar="$DOWNLOAD_DIR/wine-${WINE_VERSION}-amd64.tar.xz"
         mkdir -p "$DOWNLOAD_DIR"
-        download_progress "Wine ${WINE_VERSION}" "$_wine_url" "$_wine_tar"
+        download_progress "Wine ${WINE_VERSION}" "$WINE_URL" "$_wine_tar" "$WINE_SHA"
 
         _extract_wine "$_wine_tar"
         _bundle_freetype
@@ -1263,10 +1268,11 @@ _dl_pids=()
 _dl_names=()
 _dl_dests=()
 _dl_tmps=()
+_dl_shas=()
 
 _queue_dl() {
-    local name="$1" url="$2" dest="$3"
-    if [[ -f "$dest" && -s "$dest" ]]; then
+    local name="$1" url="$2" dest="$3" sha="${4:-}"
+    if [[ $DRY_RUN -eq 0 && -f "$dest" && -s "$dest" ]] && _sha_ok "$dest" "$sha"; then
         ok "$name (cached)"
         return
     fi
@@ -1280,11 +1286,12 @@ _queue_dl() {
     _dl_names+=("$name")
     _dl_dests+=("$dest")
     _dl_tmps+=("$tmp")
+    _dl_shas+=("$sha")
 }
 
-[[ $_need_wine -eq 1 ]] && _queue_dl "Wine ${WINE_VERSION}" "$WINE_URL" "$_wine_tar" \
+[[ $_need_wine -eq 1 ]] && _queue_dl "Wine ${WINE_VERSION}" "$WINE_URL" "$_wine_tar" "$WINE_SHA" \
                          || ok "Wine ${WINE_VERSION} (cached)"
-_queue_dl "WebView2 Runtime" "$WEBVIEW2_URL" "$DOWNLOAD_DIR/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+_queue_dl "WebView2 Runtime" "$WEBVIEW2_URL" "$DOWNLOAD_DIR/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" "$WEBVIEW2_SHA"
 _queue_dl "winetricks" "$WINETRICKS_URL" "$WINETRICKS_BIN"
 
 if [[ ${#_dl_pids[@]} -gt 0 ]]; then
@@ -1295,6 +1302,7 @@ if [[ ${#_dl_pids[@]} -gt 0 ]]; then
         for _j in "${!_dl_pids[@]}"; do
             if [[ -n "${_dl_pids[$_j]:-}" ]] && ! kill -0 "${_dl_pids[$_j]}" 2>/dev/null; then
                 wait "${_dl_pids[$_j]}" || die "download failed: ${_dl_names[$_j]}"
+                _sha_ok "${_dl_tmps[$_j]}" "${_dl_shas[$_j]}" || die "${_dl_names[$_j]}: the download is not the expected file"
                 mv "${_dl_tmps[$_j]}" "${_dl_dests[$_j]}"
                 printf "\r%80s\r" ""
                 ok "${_dl_names[$_j]}"
