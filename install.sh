@@ -463,10 +463,18 @@ download_progress() {
     ok "$name"
 }
 
+# Bazzite, Bluefin, Silverblue, Kinoite, SteamOS...: the system itself cannot be changed by a package manager. They do
+# have dnf or pacman, so this comes first
+_fixed_system() {
+    [[ -e /run/ostree-booted ]] || grep -qxE 'ID="?steamos"?' /etc/os-release 2>/dev/null
+}
+
 _detect_pm() {
-    command -v pacman >/dev/null 2>&1 && echo "pacman" && return
-    command -v dnf    >/dev/null 2>&1 && echo "dnf"    && return
-    command -v apt    >/dev/null 2>&1 && echo "apt"    && return
+    _fixed_system && echo "fixed" && return
+    local pm
+    for pm in pacman dnf apt zypper; do
+        command -v "$pm" >/dev/null 2>&1 && echo "$pm" && return
+    done
     echo "unknown"
 }
 
@@ -475,50 +483,81 @@ _pm_install() {
     case "$(_detect_pm)" in
         pacman) sudo pacman -S --needed --noconfirm "$@" ;;
         dnf)    sudo dnf install -y "$@" ;;
-        apt)    sudo apt install -y "$@" ;;
+        apt)    if [[ "$*" == *:i386* ]]; then
+                    sudo dpkg --add-architecture i386 || true
+                    sudo apt update || true
+                fi
+                sudo apt install -y "$@" ;;
+        zypper) sudo zypper --non-interactive install "$@" ;;
+        fixed)  brew install "$@" ;;                        # into the home folder
         *)      die "unsupported distro, install \"$*\" manually" ;;
     esac
 }
 
+# the only thing used for downloads here is  wget [options] -O FILE URL
+if ! command -v wget >/dev/null 2>&1; then
+    wget() {
+        local out="" url=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -O) out="$2"; shift ;;
+                -*) ;;
+                *)  url="$1" ;;
+            esac
+            shift
+        done
+        curl -fsSL --connect-timeout 30 --retry 3 -o "$out" "$url"
+    }
+fi
+
 _gst_ok() { command -v gst-inspect-1.0 >/dev/null 2>&1 && gst-inspect-1.0 h264parse >/dev/null 2>&1; }
 
-_install_deps_pacman() {
-    local pkgs=()
-    command -v wget    >/dev/null 2>&1 || pkgs+=(wget)
-    command -v curl    >/dev/null 2>&1 || pkgs+=(curl)
-    command -v wmctrl  >/dev/null 2>&1 || pkgs+=(wmctrl)
-    command -v xprop   >/dev/null 2>&1 || pkgs+=(xorg-xprop)
-    command -v unzstd  >/dev/null 2>&1 || pkgs+=(zstd)
-    command -v file    >/dev/null 2>&1 || pkgs+=(file)
-    command -v cabextract >/dev/null 2>&1 || pkgs+=(cabextract)
-    _gst_ok          || pkgs+=(gst-plugins-bad gst-plugins-good)
-    [[ ${#pkgs[@]} -gt 0 ]] && _pm_install "${pkgs[@]}"
+# The Celsys setup and winetricks' packages are 32-bit programs. Without these libraries Wine fails with
+# "/lib/ld-linux.so.2: could not open", or a setup ends with "status 130"
+_missing_lib32() {
+    local have lib
+    have="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null)" || return 0
+    [[ -n "$have" ]] || return 0
+    for lib in ld-linux.so.2 libX11.so.6 libXext.so.6; do
+        grep -F "$lib (libc6" <<< "$have" | grep -qv 'x86-64' || echo "$lib"
+    done
 }
 
-_install_deps_dnf() {
-    local pkgs=(freetype.i686)
-    command -v wget    >/dev/null 2>&1 || pkgs+=(wget)
-    command -v curl    >/dev/null 2>&1 || pkgs+=(curl)
-    command -v wmctrl  >/dev/null 2>&1 || pkgs+=(wmctrl)
-    command -v xprop   >/dev/null 2>&1 || pkgs+=(xprop)
-    command -v unzstd  >/dev/null 2>&1 || pkgs+=(zstd)
-    command -v file    >/dev/null 2>&1 || pkgs+=(file)
-    command -v cabextract >/dev/null 2>&1 || pkgs+=(cabextract)
-    _gst_ok          || pkgs+=(gstreamer1-tools gstreamer1-plugins-bad-free gstreamer1-plugins-good)
-    _pm_install "${pkgs[@]}"
+# what is missing: "need NAME [DETAILS]" (nothing works without it) or "want NAME WHAT-FOR"
+_missing_deps() {
+    local lib32
+    command -v curl       >/dev/null 2>&1 || echo "need curl"
+    command -v unzstd     >/dev/null 2>&1 || echo "need zstd"
+    command -v cabextract >/dev/null 2>&1 || echo "need cabextract"
+    lib32="$(_missing_lib32 | tr '\n' ' ')"
+    [[ -z "$lib32" ]] || echo "need 32-bit-libraries ${lib32% }"
+    command -v python3    >/dev/null 2>&1 || echo "want python3 the desktop's own file dialogs"
+    command -v xrdb       >/dev/null 2>&1 || command -v xprop >/dev/null 2>&1 || echo "want xprop following the desktop's scaling"
+    _gst_ok                               || echo "want gstreamer opening movies and sound files"
 }
 
-_install_deps_apt() {
-    local pkgs=(dirmngr ca-certificates)
-    command -v wget    >/dev/null 2>&1 || pkgs+=(wget)
-    command -v curl    >/dev/null 2>&1 || pkgs+=(curl)
-    command -v wmctrl  >/dev/null 2>&1 || pkgs+=(wmctrl)
-    command -v xprop   >/dev/null 2>&1 || pkgs+=(x11-utils)
-    command -v unzstd  >/dev/null 2>&1 || pkgs+=(zstd)
-    command -v file    >/dev/null 2>&1 || pkgs+=(file)
-    command -v cabextract >/dev/null 2>&1 || pkgs+=(cabextract)
-    _gst_ok          || pkgs+=(gstreamer1.0-plugins-bad gstreamer1.0-plugins-good)
-    _pm_install "${pkgs[@]}"
+# the packages of these names, for each package manager
+_dep_packages() {
+    local pm="$1" name; shift
+    for name in "$@"; do
+        case "$pm:$name" in
+            pacman:32-bit-*)  echo lib32-glibc lib32-lib{x11,xext,xcursor,xi,xrandr,xrender,xcomposite,xfixes} lib32-fontconfig ;;
+            dnf:32-bit-*)     echo glibc.i686 libX{11,ext,cursor,i,randr,render,composite,fixes}.i686 fontconfig.i686 ;;
+            apt:32-bit-*)     echo libc6:i386 libx11-6:i386 libxext6:i386 libxcursor1:i386 libxi6:i386 libxrandr2:i386 \
+                                   libxrender1:i386 libxcomposite1:i386 libxfixes3:i386 libfontconfig1:i386 ;;
+            zypper:32-bit-*)  echo glibc-32bit libX{11-6,ext6,cursor1,i6,randr2,render1,composite1,fixes3}-32bit fontconfig-32bit ;;
+            fixed:32-bit-*)   ;;                            # part of the system, not of the home folder
+            pacman:xprop)     echo xorg-xprop ;;
+            pacman:python3)   echo python ;;
+            pacman:gstreamer) echo gst-plugins-bad gst-plugins-good ;;
+            dnf:gstreamer)    echo gstreamer1-tools gstreamer1-plugins-bad-free gstreamer1-plugins-good ;;
+            apt:xprop)        echo x11-utils ;;
+            apt:gstreamer)    echo gstreamer1.0-tools gstreamer1.0-plugins-bad gstreamer1.0-plugins-good ;;
+            zypper:gstreamer) echo gstreamer-utils gstreamer-plugins-bad gstreamer-plugins-good ;;
+            fixed:xprop|fixed:gstreamer|fixed:python3) ;;   # a copy in the home folder would not be used by Wine
+            *)                echo "$name" ;;
+        esac
+    done
 }
 
 # log file
@@ -629,12 +668,29 @@ _freetype_dep_pkgs() {
                 libharfbuzz.so*) echo "libharfbuzz0b libharfbuzz0b:i386" ;;
                 libbrotli*.so*)  echo "libbrotli1 libbrotli1:i386" ;;
             esac ;;
+        zypper)
+            case "$lib" in
+                libz.so*)        echo "libz1 libz1-32bit" ;;
+                libbz2.so*)      echo "libbz2-1 libbz2-1-32bit" ;;
+                libpng16.so*)    echo "libpng16-16 libpng16-16-32bit" ;;
+                libharfbuzz.so*) echo "libharfbuzz0 libharfbuzz0-32bit" ;;
+                libbrotli*.so*)  echo "libbrotlidec1 libbrotlidec1-32bit" ;;
+            esac ;;
+        fixed)
+            case "$lib" in
+                libz.so*)        echo "zlib-ng-compat zlib-ng-compat.i686" ;;
+                libbz2.so*)      echo "bzip2-libs bzip2-libs.i686" ;;
+                libpng16.so*)    echo "libpng libpng.i686" ;;
+                libharfbuzz.so*) echo "harfbuzz harfbuzz.i686" ;;
+                libbrotli*.so*)  echo "libbrotli libbrotli.i686" ;;
+            esac ;;
     esac
 }
 
 # unique list of the shared libraries the bundled FreeType cannot resolve
 _freetype_missing() {
-    ldd "$FREETYPE_DIR/lib64/libfreetype.so.6" "$FREETYPE_DIR/lib32/libfreetype.so.6" 2>/dev/null \
+    LD_LIBRARY_PATH="$FREETYPE_DIR/lib64:$FREETYPE_DIR/lib32" \
+        ldd "$FREETYPE_DIR/lib64/libfreetype.so.6" "$FREETYPE_DIR/lib32/libfreetype.so.6" 2>/dev/null \
         | grep "not found" \
         | sed 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/' \
         | sort -u \
@@ -649,6 +705,8 @@ _freetype_fix_hint() {
         pacman) prefix="sudo pacman -S" ;;
         dnf)    prefix="sudo dnf install" ;;
         apt)    prefix="sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install" ;;
+        zypper) prefix="sudo zypper install" ;;
+        fixed)  prefix="rpm-ostree install" ;;
         *)      return ;;
     esac
     for lib in "$@"; do
@@ -664,18 +722,22 @@ _freetype_fix_hint() {
 
 # some distros ship a library under a different soname than the Arch-built
 # FreeType expects (e.g. Fedora ships libbz2.so.1, FreeType wants libbz2.so.1.0).
-# if the real file exists on disk, link the expected name to it.
+# if the real file exists on disk, link the expected name to it, in FreeType's own folder.
 _freetype_fix_symlink() {
     local lib="$1"
     local base="${lib%.so*}.so"
     local real target
     while IFS= read -r real; do
-        [[ -f "$real" ]] || continue
-        target="${real%/*}/$lib"
+        case "$(head -c5 "$real" 2>/dev/null | tail -c1 | od -An -tu1 | tr -d ' ')" in
+            1) target="$FREETYPE_DIR/lib32/$lib" ;;
+            2) target="$FREETYPE_DIR/lib64/$lib" ;;
+            *) continue ;;
+        esac
         [[ -e "$target" ]] && continue
-        info "linking ${target##*/} -> $(basename "$real")"
-        sudo ln -s "$(basename "$real")" "$target" 2>/dev/null || true
-    done < <(find /usr/lib /usr/lib32 /usr/lib64 /lib /lib32 /lib64 -maxdepth 1 -name "$base.*" -type f 2>/dev/null)
+        info "linking $lib -> $real"
+        ln -sf "$real" "$target"
+    done < <(find -H /usr/lib /usr/lib32 /usr/lib64 /usr/lib/x86_64-linux-gnu /usr/lib/i386-linux-gnu \
+        -maxdepth 1 -name "$base.[0-9]*" 2>/dev/null | awk '{ print length, $0 }' | sort -n | cut -d' ' -f2-)
 }
 
 # ensure the bundled FreeType can resolve its dependencies, installing the
@@ -691,16 +753,18 @@ _freetype_resolve() {
     _pm="$(_detect_pm)"
     [[ "$_pm" != "unknown" ]] || die "bundled FreeType is missing dependencies: $(tr '\n' ' ' <<< "$_missing")
 install the missing 32-bit libraries for your distribution, then re-run the installer"
+    # the library may be there under another name
+    while IFS= read -r _lib; do
+        _freetype_fix_symlink "$_lib"
+    done <<< "$_missing"
+    _missing=$(_freetype_missing)
+    [[ -n "$_missing" ]] || return 0
     while IFS= read -r _lib; do
         read -r -a _pair <<< "$(_freetype_dep_pkgs "$_lib" "$_pm")"
         _pkgs+=("${_pair[@]}")
     done <<< "$_missing"
-    if [[ ${#_pkgs[@]} -gt 0 ]]; then
+    if [[ ${#_pkgs[@]} -gt 0 && "$_pm" != fixed ]]; then
         info "installing FreeType dependencies: ${_pkgs[*]}"
-        if [[ "$_pm" == "apt" ]]; then
-            sudo dpkg --add-architecture i386 2>/dev/null || true
-            sudo apt update 2>/dev/null || true
-        fi
         _pm_install "${_pkgs[@]}" || true
     fi
     _missing=$(_freetype_missing)
@@ -1206,36 +1270,33 @@ fi
 step "dependencies"
 info "checking for required system packages..."
 
-_missing=()
-command -v wget >/dev/null 2>&1 || _missing+=(wget)
-command -v curl >/dev/null 2>&1 || _missing+=(curl)
-command -v unzstd >/dev/null 2>&1 || _missing+=(zstd)
-command -v wmctrl >/dev/null 2>&1 || _missing+=(wmctrl)
-command -v xprop >/dev/null 2>&1 || _missing+=(xprop)
-command -v file >/dev/null 2>&1 || _missing+=(file)
-command -v cabextract >/dev/null 2>&1 || _missing+=(cabextract)
-_gst_ok         || _missing+=("gstreamer plugins")
-
-if [[ ${#_missing[@]} -gt 0 ]]; then
-    warn "missing: ${_missing[*]}"
+_deps="$(_missing_deps)"
+if [[ -n "$_deps" ]]; then
     _pm="$(_detect_pm)"
-    if [[ "$_pm" == "unknown" ]]; then
-        die "unsupported distro, install wget, curl, and gstreamer plugins manually"
-    fi
-    printf "  ${TEAL}│${RESET} " || true
-    read -rp "  install automatically? [Y/n]: " _ans </dev/tty
-    if [[ "${_ans:-y}" =~ ^[Yy]$ ]]; then
+    _names=()
+    while read -r _kind _name _what; do
+        _names+=("$_name")
+        if [[ "$_kind" == need ]]; then warn "missing: $_name${_what:+ ($_what)}"; else info "missing: $_name, for $_what"; fi
+    done <<< "$_deps"
+    read -r -a _pkgs <<< "$(_dep_packages "$_pm" "${_names[@]}" | tr '\n' ' ')"
+    [[ "$_pm" == dnf ]] && _pkgs+=(freetype.i686)
+    [[ "$_pm" == apt ]] && _pkgs+=(dirmngr ca-certificates)
+    if [[ "$_pm" == unknown ]] || { [[ "$_pm" == fixed ]] && { ! command -v brew >/dev/null 2>&1 || grep -q '^need 32-bit' <<< "$_deps"; }; }; then
+        if grep -q '^need' <<< "$_deps"; then
+            die "install these with your distribution's tools, then re-run: $(sed -n 's/^need //p' <<< "$_deps" | tr '\n' ' ')$(
+                [[ "$_pm" != fixed ]] || printf '\n(on Bazzite and other image based systems: rpm-ostree install NAME, and restart)')"
+        fi
+    elif [[ ${#_pkgs[@]} -gt 0 ]]; then
+        printf "  ${TEAL}│${RESET} " || true
+        read -rp "  install ${_pkgs[*]} automatically? [Y/n]: " _ans </dev/tty
         if [[ $DRY_RUN -eq 1 ]]; then
             ok "dependencies (dry run)"
-        else
-            case "$_pm" in
-                pacman) _install_deps_pacman ;;
-                dnf)    _install_deps_dnf ;;
-                apt)    _install_deps_apt ;;
-            esac
+        elif [[ "${_ans:-y}" =~ ^[Yy]$ ]]; then
+            _pm_install "${_pkgs[@]}" || warn "could not install everything"
         fi
-    else
-        die "install dependencies manually, then re-run"
+        if [[ $DRY_RUN -eq 0 ]] && grep -q '^need' <<< "$(_missing_deps)"; then
+            die "still missing: $(_missing_deps | sed -n 's/^need //p' | tr '\n' ' ')- install it, then re-run"
+        fi
     fi
 fi
 
