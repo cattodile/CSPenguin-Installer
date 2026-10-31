@@ -813,13 +813,18 @@ _bundle_freetype() {
 # ============================================================
 # write both launcher scripts (PAINT + STUDIO)
 # ============================================================
-_write_launchers() {
-    cat > "$LAUNCH_SCRIPT" << LAUNCHEOF
+# What both have in common. $1: more arguments for WebView2
+_launcher_head() {
+    cat << LAUNCHEOF
 #!/usr/bin/env bash
 export LD_LIBRARY_PATH="$FREETYPE_DIR/lib64:$FREETYPE_DIR/lib32:\${LD_LIBRARY_PATH:-}"
 export PATH="$WINE_DIR/bin:\$PATH"
 export WINESERVER="$WINESERVER_BIN"
 export WINEPREFIX="$WINEPREFIX"
+# your own settings, they stay when this script is written again: lines like CSPENGUIN_DPI=96, see the README
+if [[ -r "\${XDG_CONFIG_HOME:-\$HOME/.config}/cspenguin.conf" ]]; then
+    set -a; . "\${XDG_CONFIG_HOME:-\$HOME/.config}/cspenguin.conf"; set +a
+fi
 export WINEDEBUG=-all
 export WINEESYNC=1
 export WINEFSYNC=1
@@ -835,7 +840,29 @@ export mesa_glthread=true
 export __GL_SHADER_DISK_CACHE=1
 export __GL_SHADER_DISK_CACHE_PATH="$WINEPREFIX"
 export RADV_PERFTEST=gpl
-export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-compositing --disable-gpu-vsync --in-process-gpu --disable-background-networking --no-first-run --disable-sync --disable-renderer-accessibility --disable-extensions --disable-component-extensions-with-background-pages --disk-cache-size=33554432 --disable-features=msEdgeSidebar"
+export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-compositing --disable-gpu-vsync --in-process-gpu $1--disable-renderer-accessibility --disable-extensions --disable-component-extensions-with-background-pages --disk-cache-size=33554432 --disable-features=msEdgeSidebar"
+
+# Clip Studio's size follows the desktop's scaling (Xft.dpi: 96 = 100 %, 120 = 125 %). CSPENGUIN_DPI: a number, or off.
+# A size that was set in winecfg stays.
+_dpi="\${CSPENGUIN_DPI:-}" _mark="\$WINEPREFIX/.cspenguin-dpi"
+if [[ "\$_dpi" != off ]]; then
+    _have=\$(sed -n 's/^"LogPixels"=dword:0*//p' "\$WINEPREFIX/user.reg" 2>/dev/null | head -n1) || true
+    _have=\$((16#\${_have:-60}))
+    if [[ -z "\$_dpi" ]]; then
+        _dpi=\$({ xrdb -query || xprop -root RESOURCE_MANAGER | sed 's/\\\\n/\n/g'; } 2>/dev/null | sed -n 's/.*Xft\.dpi:[^0-9]*\([0-9]*\).*/\1/p' | head -n1) || true
+        [[ "\$_have" == 96 || "\$_have" == "\$(cat "\$_mark" 2>/dev/null)" ]] || _dpi=""
+    fi
+    if [[ "\$_dpi" =~ ^[0-9]+\$ ]] && (( _dpi >= 96 && _dpi <= 480 && _dpi != _have )); then
+        wine reg add 'HKCU\\Control Panel\\Desktop' /v LogPixels /t REG_DWORD /d "\$_dpi" /f >/dev/null 2>&1 && echo "\$_dpi" > "\$_mark"
+    fi
+fi
+LAUNCHEOF
+}
+
+_write_launchers() {
+    {
+        _launcher_head "--disable-background-networking --no-first-run --disable-sync "
+        cat << LAUNCHEOF
 CSP_EXE="$CSP_INSTALL_PATH"
 
 # Pre-load material database into page cache to help speed up loading of materials.
@@ -880,32 +907,15 @@ fi
 
 wait "\$WINE_PID"
 LAUNCHEOF
+    } > "$LAUNCH_SCRIPT"
     chmod +x "$LAUNCH_SCRIPT"
 
-    cat > "$LAUNCHER_STUDIO" << LAUNCHEOF
-#!/usr/bin/env bash
-export LD_LIBRARY_PATH="$FREETYPE_DIR/lib64:$FREETYPE_DIR/lib32:\${LD_LIBRARY_PATH:-}"
-export PATH="$WINE_DIR/bin:\$PATH"
-export WINESERVER="$WINESERVER_BIN"
-export WINEPREFIX="$WINEPREFIX"
-export WINEDEBUG=-all
-export WINEESYNC=1
-export WINEFSYNC=1
-export STAGING_SHARED_MEMORY=1
-export STAGING_WRITECOPY=1
-export WINE_NO_WRITE_CONSOLE=1
-export WINEDLLPATH="$LAUNCHER_DIR:\${WINEDLLPATH:-}"
-export DXVK_ASYNC=1
-export DXVK_STATE_CACHE=1
-export DXVK_CONFIG_FILE="$WINEPREFIX/dxvk.conf"
-export DXVK_STATE_CACHE_PATH="$WINEPREFIX"
-export mesa_glthread=true
-export __GL_SHADER_DISK_CACHE=1
-export __GL_SHADER_DISK_CACHE_PATH="$WINEPREFIX"
-export RADV_PERFTEST=gpl
-export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-compositing --disable-gpu-vsync --in-process-gpu --disable-renderer-accessibility --disable-extensions --disable-component-extensions-with-background-pages --disk-cache-size=33554432 --disable-features=msEdgeSidebar"
+    {
+        _launcher_head ""
+        cat << LAUNCHEOF
 exec wine "$STUDIO_EXE"
 LAUNCHEOF
+    } > "$LAUNCHER_STUDIO"
     chmod +x "$LAUNCHER_STUDIO"
 }
 
@@ -1834,7 +1844,7 @@ echo ""
 fi
 echo -e "  ${AMBER}tips${RESET}"
 echo -e "    ${DIM}pen pressure${RESET}  Preferences > Tablet > mouse mode"
-echo -e "    ${DIM}hidpi${RESET}         winecfg > Graphics > DPI"
+echo -e "    ${DIM}size${RESET}          follows your desktop's scaling; or CSPENGUIN_DPI=144 in ~/.config/cspenguin.conf"
 echo -e "    ${DIM}thumbnails${RESET}    enable in file manager preview settings"
 echo -e "                   (Dolphin: Configure Dolphin > Interface > Previews"
 echo -e "                    > tick \"Clip Studio Paint File\", then restart Dolphin)"

@@ -14,6 +14,7 @@ DESKTOP_SHORTCUT_STUDIO="$HOME/Desktop/clipstudio.desktop"
 THUMBNAILER_BIN="$HOME/.local/bin/clip-thumbnailer"
 THUMBNAILER_ENTRY="$HOME/.local/share/thumbnailers/clip.thumbnailer"
 MIME_FILE="$HOME/.local/share/mime/packages/clip.xml"
+SETTINGS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cspenguin.conf"
 
 ok()    { echo "  + $1"; }
 warn()  { echo "  ! $1"; }
@@ -39,6 +40,7 @@ echo "  - Launcher + bundled Wine: $LAUNCHER_DIR"
 echo "  - Desktop entries"
 echo "  - Thumbnailer: $THUMBNAILER_BIN"
 echo "  - MIME type, thumbnailer entry"
+echo "  - Your settings: $SETTINGS_FILE"
 echo "  - Wineserver service, esync config"
 echo "  - KDE window rules (if any)"
 echo ""
@@ -69,6 +71,7 @@ remove_dir "$DOWNLOAD_CACHE" "download cache"
 # thumbnailer
 remove_file "$THUMBNAILER_BIN" "clip-thumbnailer"
 remove_file "$THUMBNAILER_ENTRY" "thumbnailer entry"
+remove_file "$SETTINGS_FILE" "settings"
 
 # mime type
 if [[ -f "$MIME_FILE" ]]; then
