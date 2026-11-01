@@ -94,14 +94,8 @@ else
 fi
 
 echo ""
-echo "[esync / fsync]"
-_nofile="$(ulimit -n 2>/dev/null || echo 0)"
-if [[ "$_nofile" -ge 524288 ]]; then
-    ok "file descriptor limit: $_nofile"
-else
-    warn "file descriptor limit: $_nofile (should be 524288 for esync)"
-fi
-grep -rq 'cspenguin' /etc/security/limits.d/ 2>/dev/null && ok "limits.d entry found" || info "no limits.d entry"
+echo "[ntsync]"
+[[ -e /dev/ntsync ]] && ok "/dev/ntsync" || info "no /dev/ntsync (kernel 6.14 or newer, module ntsync); Wine works without it, a little slower"
 
 echo ""
 echo "[vulkan]"

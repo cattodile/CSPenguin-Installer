@@ -6,7 +6,6 @@ SKIP_WINETRICKS=0
 DRY_RUN=0
 UPDATE_WINE=0
 UPDATE_ONLY=0
-_ESYNC_RESTART=0
 SETUP_ARG=""      # ./install.sh [options] [Celsys setup, the folder it lies in, or its URL]
 for arg in "$@"; do
     [[ "$arg" != -* ]] && SETUP_ARG="$arg"
@@ -826,10 +825,6 @@ if [[ -r "\${XDG_CONFIG_HOME:-\$HOME/.config}/cspenguin.conf" ]]; then
     set -a; . "\${XDG_CONFIG_HOME:-\$HOME/.config}/cspenguin.conf"; set +a
 fi
 export WINEDEBUG=-all
-export WINEESYNC=1
-export WINEFSYNC=1
-export STAGING_SHARED_MEMORY=1
-export STAGING_WRITECOPY=1
 export WINE_NO_WRITE_CONSOLE=1
 export WINEDLLPATH="$LAUNCHER_DIR:\${WINEDLLPATH:-}"
 export DXVK_ASYNC=1
@@ -1227,9 +1222,9 @@ echo -e "          .--."
 echo -e "         |o_o |  ${TEAL}${BOLD}CSPenguin-Installer!${RESET}"
 echo -e "         |:_/ |  ${DIM}Never stop drawing.${RESET}"
 echo -e "        //   \\ \\"
-echo -e "       (|     | )  ${DIM}this script will ask for your password${RESET}"
-echo -e "      /'\_   _/\`\\  ${DIM}once or twice to install packages${RESET}"
-echo -e "      \___)=(___/  ${DIM}and set system limits.${RESET}"
+echo -e "       (|     | )  ${DIM}this script may ask for your password${RESET}"
+echo -e "      /'\_   _/\`\\  ${DIM}to install packages that are${RESET}"
+echo -e "      \___)=(___/  ${DIM}missing.${RESET}"
 echo ""
 echo ""
 CSP_VERSION="" CSP_URL="" CSP_EXE_NAME="" CSP_SETUP=""
@@ -1425,39 +1420,14 @@ if [[ $DRY_RUN -eq 0 ]]; then
 fi
 wait_for "initialising prefix" env WINEDEBUG=-all wineboot --init
 
-if [[ $DRY_RUN -eq 1 ]]; then
-    ok "esync file limits (dry run)"
+# Wine 11 has no esync or fsync, it uses the kernel's ntsync
+if [[ -e /dev/ntsync ]]; then
+    ok "ntsync"
+elif modinfo ntsync >/dev/null 2>&1; then
+    info "the kernel's ntsync is not switched on; for a faster Wine:"
+    info "  echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf && sudo modprobe ntsync"
 else
-    _nofile=$(ulimit -n 2>/dev/null || echo 0)
-    if [[ "$_nofile" -ge 524288 ]]; then
-        ok "esync file limits ($_nofile)"
-    else
-        _esync_set=0
-        if systemctl --user status >/dev/null 2>&1; then
-            mkdir -p "$HOME/.config/systemd/user.conf.d"
-            cat > "$HOME/.config/systemd/user.conf.d/cspenguin-limits.conf" << 'EOF'
-[Manager]
-DefaultLimitNOFILE=524288
-EOF
-            ok "esync (systemd user config)"
-            _esync_set=1
-        fi
-        _current_user="$(whoami)"
-        if sudo tee /etc/security/limits.d/cspenguin.conf > /dev/null << EOF
-# CSPenguin-Installer : esync file descriptor limit
-$_current_user soft nofile 524288
-$_current_user hard nofile 524288
-EOF
-        then
-            [[ $_esync_set -eq 0 ]] && ok "esync (limits.d)"
-            _esync_set=1
-        fi
-        if [[ $_esync_set -eq 0 ]]; then
-            warn "could not set file limit"
-        else
-            _ESYNC_RESTART=1
-        fi
-    fi
+    info "this kernel has no ntsync (6.14 or newer has it); Wine works without it, a little slower"
 fi
 
 # [4/7] runtime + patches
@@ -1837,11 +1807,6 @@ echo -e "  find ${BOLD}Clip Studio Paint${RESET} in your"
 echo -e "  app menu, or launch via terminal:"
 echo -e "  ${DIM}$LAUNCH_SCRIPT${RESET}"
 echo ""
-if [[ $_ESYNC_RESTART -eq 1 ]]; then
-echo -e "  ${AMBER}note${RESET}"
-echo -e "    log out and back in for esync to take effect"
-echo ""
-fi
 echo -e "  ${AMBER}tips${RESET}"
 echo -e "    ${DIM}pen pressure${RESET}  Preferences > Tablet > mouse mode"
 echo -e "    ${DIM}size${RESET}          follows your desktop's scaling; or CSPENGUIN_DPI=144 in ~/.config/cspenguin.conf"
