@@ -389,8 +389,13 @@ _install_gecko() {
     [[ -d "$WINEPREFIX/drive_c/windows/system32/gecko/$GECKO_VERSION/wine_gecko" ]] \
         || warn "Wine Gecko ${GECKO_VERSION} did not fully install"
 }
+# the last things the log says, for those who do not open it
+_log_end() { grep -av -e '^[-[:space:]]*$' -e 'radv is not a conformant' "$LOG_FILE" 2>/dev/null | tail -n 4 | cut -c1-200 | sed 's/^/    /'; }
 
-wait_for() {
+wait_for() { try_for "$@" || die "$1 failed. The log ends with:
+$(_log_end)"; }
+
+try_for() {
     local msg="$1"; shift
     if [[ $DRY_RUN -eq 1 ]]; then
         ok "$msg (dry run)"
@@ -398,20 +403,20 @@ wait_for() {
     fi
     if [[ $VERBOSE -eq 1 ]]; then
         info "$msg"
-        run "$@" || die "$msg failed"
+        run "$@" || return 1
         ok "$msg"
         return
     fi
     local -a frames=('|' '/' '-' '\')
     local i=0
-    run "$@" &
+    ( trap - ERR; run "$@" ) &
     local pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         printf "\r  ${TEAL}│${RESET} ${TEAL}%s${RESET} %s  " "${frames[$((i % 4))]}" "$msg"
         sleep 0.2
         i=$((i + 1))
     done
-    wait "$pid" || die "$msg failed"
+    wait "$pid" || { echo ""; return 1; }
     printf "\r"
     ok "$msg"
 }
@@ -1417,6 +1422,12 @@ if [[ $DRY_RUN -eq 0 ]]; then
     "$WINESERVER_BIN" -k 2>/dev/null || true
     wineserver -k 2>/dev/null || true
     sleep 0.5
+    # left over from an installation that stopped here: Wine does not repair it
+    if [[ -d "$WINEPREFIX" && ! -s "$SYS32/kernel32.dll" ]]; then
+        _broken="$WINEPREFIX.incomplete-$(date +%Y%m%d-%H%M%S)"
+        mv "$WINEPREFIX" "$_broken"
+        warn "the Wine folder was incomplete and is now $_broken"
+    fi
 fi
 wait_for "initialising prefix" env WINEDEBUG=-all wineboot --init
 
@@ -1438,16 +1449,25 @@ info "installing fonts, libraries, and fixes."
 if [[ $SKIP_WINETRICKS -eq 1 ]]; then
     ok "winetricks (skipped)"
 else
-    _wt_log="$WINEPREFIX/winetricks.log"
-    _wt_needed=()
-    for pkg in corefonts vcrun2022 dotnet48 dxvk vkd3d; do
-        grep -qx "$pkg" "$_wt_log" 2>/dev/null || _wt_needed+=("$pkg")
-    done
+    _wt_missing() {
+        local pkg
+        _wt_needed=()
+        for pkg in corefonts vcrun2022 dotnet48 dxvk vkd3d; do
+            grep -qx "$pkg" "$WINEPREFIX/winetricks.log" 2>/dev/null || _wt_needed+=("$pkg")
+        done
+    }
+    _wt_missing
     if [[ ${#_wt_needed[@]} -eq 0 ]]; then
         ok "winetricks packages (already installed)"
     else
-        [[ " ${_wt_needed[*]} " == *" dotnet48 "* ]] && warn "this can take 10-30 min, go pet a cat!"
-        wait_for "${_wt_needed[*]}" env WINEDEBUG=-all "$WINETRICKS_BIN" -q "${_wt_needed[@]}"
+        [[ " ${_wt_needed[*]} " == *" dotnet48 "* ]] && warn "this takes 5 min on a fast computer and connection, 30 on a slow one, go pet a cat!"
+        if ! try_for "${_wt_needed[*]}" env WINEDEBUG=-all "$WINETRICKS_BIN" -q "${_wt_needed[@]}"; then
+            # mostly a download that broke off
+            _wt_missing
+            warn "that did not work, trying again: ${_wt_needed[*]}"
+            "$WINESERVER_BIN" -k 2>/dev/null || true
+            wait_for "${_wt_needed[*]}" env WINEDEBUG=-all "$WINETRICKS_BIN" -q "${_wt_needed[@]}"
+        fi
     fi
 fi
 
