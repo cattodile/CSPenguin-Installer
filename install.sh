@@ -109,9 +109,9 @@ FREETYPE32_SHA="304e16a9358c377de613352b62f0f9bb2ddb6e9227f1528d59caa01cad9df87a
 WEBVIEW2_SHA="9f4b90be849ee2fdb1260ff5236bd0faffc5b3e5b48113918ddc6ab031ebbb9e"
 WINETRICKS_URL="https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
 GECKO_VERSION="2.47.4"
-GECKO_URL="https://dl.winehq.org/wine/wine-gecko/${GECKO_VERSION}/wine-gecko-${GECKO_VERSION}-x86_64.msi"
-GECKO_MSI="$DOWNLOAD_DIR/wine-gecko-${GECKO_VERSION}-x86_64.msi"
+GECKO_URL="https://dl.winehq.org/wine/wine-gecko/${GECKO_VERSION}"
 GECKO_SHA="e590b7d988a32d6aa4cf1d8aa3aa3d33766fdd4cf4c89c2dcc2095ecb28d066f"
+GECKO32_SHA="26cecc47706b091908f7f814bddb074c61beb8063318e9efc5a7f789857793d6"
 LAUNCHER_DIR="$HOME/.local/share/cspenguin"
 WINE_DIR="$LAUNCHER_DIR/wine-${WINE_VERSION}"
 WINE_BIN="$WINE_DIR/bin/wine"
@@ -187,6 +187,19 @@ run() {
         _rc=$?
     fi
     return "$_rc"
+}
+
+# Wine with the FreeType that comes with it. Without the 32-bit one the setups' windows are a few pixels small, or they fail
+_wine_env() {
+    export PATH="$WINE_DIR/bin:$PATH" WINEPREFIX WINEARCH WINESERVER="$WINESERVER_BIN"
+    _host_libraries="${LD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="$FREETYPE_DIR/lib64:$FREETYPE_DIR/lib32${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+}
+
+# the desktop's own programs need their own libraries again
+_host_env() {
+    [[ -n "${_host_libraries+set}" ]] || return 0
+    if [[ -n "$_host_libraries" ]]; then export LD_LIBRARY_PATH="$_host_libraries"; else unset LD_LIBRARY_PATH; fi
 }
 
 _sha_ok() { [[ -z "$2" || "$(sha256sum "$1" | cut -d' ' -f1)" == "$2" ]]; }
@@ -370,25 +383,6 @@ REGEOF
 # ============================================================
 # install Wine Gecko (the MSHTML/IE engine) into the prefix
 # ============================================================
-_install_gecko() {
-    if [[ -d "$WINEPREFIX/drive_c/windows/system32/gecko/$GECKO_VERSION/wine_gecko" ]]; then
-        ok "Wine Gecko ${GECKO_VERSION} (already installed)"
-        return
-    fi
-    if [[ $DRY_RUN -eq 1 ]]; then
-        ok "Wine Gecko ${GECKO_VERSION} (dry run)"
-        return
-    fi
-    download_progress "Wine Gecko ${GECKO_VERSION}" "$GECKO_URL" "$GECKO_MSI"
-    local _sum
-    _sum=$(sha256sum "$GECKO_MSI" | cut -d' ' -f1)
-    if [[ "$_sum" != "$GECKO_SHA" ]]; then
-        die "Wine Gecko checksum mismatch (got $_sum)"
-    fi
-    wait_for "installing Wine Gecko ${GECKO_VERSION}" env WINEDEBUG=-all wine msiexec /i "$GECKO_MSI" /qn
-    [[ -d "$WINEPREFIX/drive_c/windows/system32/gecko/$GECKO_VERSION/wine_gecko" ]] \
-        || warn "Wine Gecko ${GECKO_VERSION} did not fully install"
-}
 # the last things the log says, for those who do not open it
 _log_end() { grep -av -e '^[-[:space:]]*$' -e 'radv is not a conformant' "$LOG_FILE" 2>/dev/null | tail -n 4 | cut -c1-200 | sed 's/^/    /'; }
 
@@ -419,6 +413,32 @@ try_for() {
     wait "$pid" || { echo ""; return 1; }
     printf "\r"
     ok "$msg"
+}
+
+# for both kinds of programs: the Celsys setup is a 32-bit one, and Wine would stop it to ask
+_install_gecko() {
+    local arch dir sha msi
+    for arch in x86_64 x86; do
+        dir=system32 sha="$GECKO_SHA"
+        [[ "$arch" == x86 ]] && dir=syswow64 sha="$GECKO32_SHA"
+        dir="$WINEPREFIX/drive_c/windows/$dir/gecko/$GECKO_VERSION/wine_gecko"
+        msi="wine-gecko-${GECKO_VERSION}-$arch.msi"
+        if [[ -d "$dir" ]]; then
+            ok "Wine Gecko ${GECKO_VERSION} $arch (already installed)"
+            continue
+        fi
+        download_progress "Wine Gecko ${GECKO_VERSION} $arch" "$GECKO_URL/$msi" "$DOWNLOAD_DIR/$msi" "$sha"
+        wait_for "installing Wine Gecko ${GECKO_VERSION} $arch" env WINEDEBUG=-all wine msiexec /i "$DOWNLOAD_DIR/$msi" /qn
+        [[ $DRY_RUN -eq 1 || -d "$dir" ]] || warn "Wine Gecko ${GECKO_VERSION} $arch did not fully install"
+    done
+}
+
+# Edge's updater comes with WebView2. It is never needed here, and it keeps Wine running after Clip Studio has closed
+_quiet_edge() {
+    local service
+    for service in edgeupdate edgeupdatem; do
+        run wine reg add "HKLM\\System\\CurrentControlSet\\Services\\$service" /v Start /t REG_DWORD /d 4 /f || true
+    done
 }
 
 # NAME URL FILE [SHA256]
@@ -1183,9 +1203,6 @@ if [[ $UPDATE_ONLY -eq 1 ]]; then
         fi
     fi
 
-    export PATH="$WINE_DIR/bin:$PATH"
-    export WINEPREFIX WINEARCH WINESERVER="$WINESERVER_BIN"
-
     if [[ ! -d "$WINE_DIR" ]]; then
         die "Wine not found at $WINE_DIR — run a full install first"
     fi
@@ -1200,6 +1217,7 @@ if [[ $UPDATE_ONLY -eq 1 ]]; then
 
     # registry tweaks
     step "configuration"
+    _wine_env
     run wine reg add "HKCU\\Software\\Wine\\WineDbg" /v ShowCrashDialog /t REG_DWORD /d 0 /f || true
     run wine reg add "HKLM\\System\\CurrentControlSet\\Services\\PlugPlay" /v Start /t REG_DWORD /d 4 /f || true
     run wine reg add "HKLM\\System\\CurrentControlSet\\Services\\WineBus" /v Start /t REG_DWORD /d 4 /f || true
@@ -1210,6 +1228,7 @@ dxvk.numCompilerThreads = 0
 dxvk.maxChunkSize = 16
 DXVKEOF
     ok "registry + dxvk.conf"
+    _quiet_edge
     install_cjk_font_fix
     _bundle_freetype
     _install_gecko
@@ -1401,7 +1420,7 @@ fi
 
 if [[ $DRY_RUN -eq 0 ]]; then
     chmod +x "$WINETRICKS_BIN"
-    export PATH="$WINE_DIR/bin:$PATH"
+    _wine_env
 fi
 
 # For debugging when using a VM, avoids error during testing
@@ -1418,9 +1437,7 @@ fi
 step "wine prefix"
 info "setting up a fresh Wine environment for CSP."
 if [[ $DRY_RUN -eq 0 ]]; then
-    export WINEPREFIX WINEARCH WINESERVER="$WINESERVER_BIN"
     "$WINESERVER_BIN" -k 2>/dev/null || true
-    wineserver -k 2>/dev/null || true
     sleep 0.5
     # left over from an installation that stopped here: Wine does not repair it
     if [[ -d "$WINEPREFIX" && ! -s "$SYS32/kernel32.dll" ]]; then
@@ -1429,7 +1446,8 @@ if [[ $DRY_RUN -eq 0 ]]; then
         warn "the Wine folder was incomplete and is now $_broken"
     fi
 fi
-wait_for "initialising prefix" env WINEDEBUG=-all wineboot --init
+# mscoree off: otherwise a window asks for Wine Mono, and dotnet48 replaces that in the next step anyway
+wait_for "initialising prefix" env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=d" wineboot --init
 
 # Wine 11 has no esync or fsync, it uses the kernel's ntsync
 if [[ -e /dev/ntsync ]]; then
@@ -1531,13 +1549,12 @@ if [[ $DRY_RUN -eq 1 ]]; then
     ok "Clip Studio Paint (dry run)"
 else
     info "installing WebView2 (for login/store panels)."
-    warn "WebView2 will flash open briefly, that's normal"
-    env WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d" \
-        wine "$DOWNLOAD_DIR/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" >> "$LOG_FILE" 2>&1 &
-    wait $! || warn "WebView2 installer exited with an error"
+    try_for "WebView2 Runtime" env WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d" \
+        wine "$DOWNLOAD_DIR/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" /silent /install \
+        || warn "WebView2 installer exited with an error"
+    _quiet_edge
     env WINEDEBUG=-all wineserver -k 2>/dev/null || true
     sleep 1
-    ok "WebView2 Runtime"
 
     gap
     msg "${BOLD}press enter to launch the CSP installer.${RESET}"
@@ -1567,6 +1584,7 @@ fi # end UPDATE_ONLY skip
 # [6/7] desktop integration
 
 step "desktop integration"
+_host_env
 info "creating app shortcuts and file previews."
 
 if [[ $DRY_RUN -eq 1 ]]; then
