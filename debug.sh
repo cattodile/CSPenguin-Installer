@@ -57,7 +57,11 @@ if [[ -d "$WINEPREFIX" ]]; then
     check "CSP executable" "$CSP_EXE"
     check "dxvk.conf" "$WINEPREFIX/dxvk.conf"
     check "dcomp.dll (sys32)" "$SYS32/dcomp.dll"
-    check "libwinpthread-1.dll (sys32)" "$SYS32/libwinpthread-1.dll"
+    if cmp -s "$SYS32/dcomp.dll" "$LAUNCHER_DIR/dcomp.dll"; then
+        grep -aqP 'C\x00?S\x00?P\x00?E\x00?N\x00?G\x00?U\x00?I\x00?N\x00?_\x00?W\x00?I\x00?N\x00?D\x00?O\x00?W' "$SYS32/dcomp.dll" && ok "dcomp.dll has the window, pen and dialog fixes" || warn "dcomp.dll is an earlier version: run install.sh --update"
+    else
+        warn "dcomp.dll in the prefix differs from the installed one: run install.sh --update"
+    fi
     check "mfplat.dll (sys32)" "$SYS32/mfplat.dll"
     check "mfreadwrite.dll (sys32)" "$SYS32/mfreadwrite.dll"
     check "winegstreamer.dll (sys32)" "$SYS32/winegstreamer.dll"

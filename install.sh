@@ -230,6 +230,19 @@ ensure_asset() {
     fi
 }
 
+# WebView2 panels, and everything around windows, pen, file dialogs, clipboard and start
+_install_dcomp() {
+    local dll="$SCRIPT_DIR/patches/dcomp/dcomp.dll"
+    ensure_asset "patches/dcomp/dcomp.dll" "$dll"
+    [[ -f "$dll" ]] || die "dcomp.dll not found"
+    mkdir -p "$SYS32"
+    # install makes new files: a running Clip Studio keeps the one it has open
+    install -m644 "$dll" "$LAUNCHER_DIR/dcomp.dll"
+    install -m644 "$dll" "$SYS32/dcomp.dll"
+    run wine reg add "HKCU\\Software\\Wine\\DllOverrides" /v "dcomp" /t REG_SZ /d "native,builtin" /f || warn "failed to set dcomp override"
+    ok "dcomp.dll (login/store panels, windows, pen, dialogs)"
+}
+
 # winetricks' cjkfonts pulls in a 112MB/28-face font (Source Han Sans >:C) that adds ~60s to every CSP startup. Swap it for something smaller to fix boot time. use --update to update your prefix.
 install_cjk_font_fix() {
     local font_file="wqy-microhei.ttc"
@@ -904,7 +917,8 @@ else
 fi
 WINE_PID=\$!
 
-if command -v wmctrl &>/dev/null && command -v xprop &>/dev/null; then
+# without the window fix in dcomp.dll Clip Studio can get stuck in fullscreen
+if [[ "\${CSPENGUIN_WINDOW_FIX:-1}" == 0 ]] && command -v wmctrl &>/dev/null && command -v xprop &>/dev/null; then
     (
         while kill -0 "\$WINE_PID" 2>/dev/null; do
             while IFS= read -r _wid; do
@@ -1156,23 +1170,10 @@ if [[ $UPDATE_WINE -eq 1 ]]; then
             info "removed old Wine ${_current_wine}"
         fi
 
-        export PATH="$WINE_DIR/bin:$PATH"
-        export WINEPREFIX WINEARCH WINESERVER="$WINESERVER_BIN"
-
-        # dcomp (login/store panels) – always needed
-        DCOMP_DLL="$SCRIPT_DIR/patches/dcomp/dcomp.dll"
-        PTHREAD_DLL="$SCRIPT_DIR/patches/dcomp/libwinpthread-1.dll"
-        ensure_asset "patches/dcomp/dcomp.dll"          "$DCOMP_DLL"
-        ensure_asset "patches/dcomp/libwinpthread-1.dll" "$PTHREAD_DLL"
-        [[ -f "$DCOMP_DLL" ]] || die "dcomp.dll not found"
-        cp "$DCOMP_DLL"    "$LAUNCHER_DIR/dcomp.dll"
-        mkdir -p "$SYS32"
-        cp "$DCOMP_DLL"    "$SYS32/dcomp.dll"
-        cp "$PTHREAD_DLL"  "$SYS32/libwinpthread-1.dll"
-        run wine reg add "HKCU\\Software\\Wine\\DllOverrides" /v "dcomp" /t REG_SZ /d "native,builtin" /f || true
-        ok "dcomp.dll (login/store panels)"
-
+        _wine_env
+        _install_dcomp
         _install_patches
+        _host_env
 
         _write_launchers
         info "launcher scripts regenerated"
@@ -1228,10 +1229,14 @@ dxvk.numCompilerThreads = 0
 dxvk.maxChunkSize = 16
 DXVKEOF
     ok "registry + dxvk.conf"
+    _install_dcomp
     _quiet_edge
     install_cjk_font_fix
     _bundle_freetype
     _install_gecko
+    if pgrep -f 'CLIPStudio(Paint)?\.exe' >/dev/null 2>&1; then
+        warn "Clip Studio is running: close it and start it again to use the new version"
+    fi
 
     # fall through to step 6 and step 7, heh 6 7 >:D
 fi
@@ -1518,18 +1523,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
 else
     mkdir -p "$LAUNCHER_DIR"
 
-    DCOMP_DLL="$SCRIPT_DIR/patches/dcomp/dcomp.dll"
-    PTHREAD_DLL="$SCRIPT_DIR/patches/dcomp/libwinpthread-1.dll"
-    ensure_asset "patches/dcomp/dcomp.dll"          "$DCOMP_DLL"
-    ensure_asset "patches/dcomp/libwinpthread-1.dll" "$PTHREAD_DLL"
-    [[ -f "$DCOMP_DLL" ]] || die "dcomp.dll not found"
-
-    cp "$DCOMP_DLL"    "$LAUNCHER_DIR/dcomp.dll"
-    cp "$DCOMP_DLL"    "$SYS32/dcomp.dll"
-    cp "$PTHREAD_DLL"  "$SYS32/libwinpthread-1.dll"
-    run wine reg add "HKCU\\Software\\Wine\\DllOverrides" /v "dcomp" /t REG_SZ /d "native,builtin" /f || warn "failed to set dcomp override"
-    ok "dcomp.dll (login/store panels)"
-
+    _install_dcomp
     _install_patches
     install_cjk_font_fix
 fi

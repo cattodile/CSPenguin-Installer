@@ -10,7 +10,10 @@
 #include <dcomp.h>
 
 #include <vector>
+#include <cstdarg>
 #include <cstdio>
+
+#include "csp_windows.h"
 
 /* MinGW's dcomp.h is incomplete, so all IIDs are hardcoded. */
 static const GUID MY_IID_IDCompositionVisual =
@@ -42,12 +45,30 @@ static const GUID MY_IID_IDXGIAdapter =
 static const GUID MY_IID_IDXGISwapChain =
     {0x310d36a0,0xd2e7,0x4c0a,{0xaa,0x04,0x6a,0x9d,0x23,0xb8,0x88,0x6a}};
 
-/* Debug log */
+/* Debug log, only with CSPENGUIN_LOG=1: every line waits for the disk */
 static FILE *gLog = nullptr;
 
 static void log_open()
 {
-    if (!gLog) gLog = fopen("C:\\dcomp-csp.log", "a");
+    static int wanted = -1;
+    if (wanted < 0) {
+        char v[8];
+        wanted = GetEnvironmentVariableA("CSPENGUIN_LOG", v, sizeof(v)) && v[0] != '0';
+    }
+    if (!gLog && wanted) gLog = fopen("C:\\dcomp-csp.log", "a");
+}
+
+void csp_log(const char *fmt, ...)
+{
+    log_open();
+    if (!gLog) return;
+    va_list va;
+    va_start(va, fmt);
+    fprintf(gLog, "[windows] ");
+    vfprintf(gLog, fmt, va);
+    fputc('\n', gLog);
+    fflush(gLog);
+    va_end(va);
 }
 
 #define LOG(fmt, ...) do { log_open(); if (gLog) { \
@@ -852,6 +873,7 @@ static DWORD WINAPI deferred_hook_thread(LPVOID)
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
+        csp_windows_init();
         /* Hook DXGI from a thread to avoid touching the loader lock */
         HANDLE t = CreateThread(nullptr, 0, deferred_hook_thread, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
