@@ -2,5 +2,7 @@
 #include <windows.h>
 #include <string>
 void csp_windows_init();                                    // called while the program is being loaded
+void csp_web_init();                                        // on the main window's thread
 bool csp_hook(const char *dll, const char *name, void *mine, void **orig);  // one function the main program imports
 void csp_log(const char *fmt, ...);                         // to C:\dcomp-csp.log, when CSPENGUIN_LOG=1
+#define CSP_SHAPED "cspenguin_shaped"                       // property of a window that dcomp_csp.cpp has cut to its picture

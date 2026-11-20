@@ -141,7 +141,7 @@ static HWND WINAPI my_CreateWindowExW(DWORD ex, LPCWSTR cls, LPCWSTR name, DWORD
 
     HWND owner = parent && is_level(parent) ? g_main : parent;
     HWND h = o_CreateWindowExW(ex, cls, name, style, x, y, cx, cy, owner, menu, inst, param);
-    if (h && !parent && !g_main) g_main = h;
+    if (h && !parent && !g_main) g_main = h, csp_web_init();
     csp_log("window %p style %08lx ex %08lx %d,%d %dx%d owner %p -> %p%s", h, style, ex, x, y, cx, cy, parent, owner,
             h == g_main ? " (main)" : "");
     return h;
@@ -157,6 +157,10 @@ static HWND WINAPI my_SetParent(HWND h, HWND parent)
 static int WINAPI my_SetWindowRgn(HWND h, HRGN rgn, BOOL redraw)
 {
     RECT box;
+    if (GetPropA(h, CSP_SHAPED)) {                          // has a better shape already, and gets a new one with its picture
+        if (rgn) DeleteObject(rgn);
+        return TRUE;
+    }
     if (rgn && (IsZoomed(h) || GetRgnBox(rgn, &box) == SIMPLEREGION)) {
         // A plain rectangle can only take something away, by mistake
         DeleteObject(rgn);

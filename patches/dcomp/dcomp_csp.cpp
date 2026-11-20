@@ -9,6 +9,7 @@
 #include <dxgi1_2.h>
 #include <dcomp.h>
 
+#include <algorithm>
 #include <vector>
 #include <cstdarg>
 #include <cstdio>
@@ -390,6 +391,40 @@ struct FakeVisual final : IDCompositionVisual2
     HRESULT STDMETHODCALLTYPE SetBackFaceVisibility(DCOMPOSITION_BACKFACE_VISIBILITY) override { return S_OK; }
 };
 
+/* What DirectComposition would let shine through is black after a GDI blit: Clip Studio's rounded panels (settings,
+ * login, ...) have a transparent margin for their shadow, which became a black frame. A window here cannot be half
+ * transparent, but it can have a shape: the part of the picture that is at least half opaque. */
+static HRGN solid_part(BYTE *bgra, UINT w, UINT h)
+{
+    std::vector<RECT> rects;
+    size_t above = 0, row;                                  /* the rows' rectangles: above..row, row..end */
+    for (UINT y = 0; y < h; y++) {
+        BYTE *p = bgra + (size_t)y * w * 4;
+        row = rects.size();
+        for (UINT x = 0; x < w; x++) {
+            BYTE a = p[x * 4 + 3];
+            if (a < 128) continue;
+            if (a < 255)                                    /* the colour is premultiplied: no dark seam, please */
+                for (int c = 0; c < 3; c++) p[x * 4 + c] = (BYTE)(p[x * 4 + c] >= a ? 255 : p[x * 4 + c] * 255 / a);
+            if (rects.size() > row && rects.back().right == (LONG)x) rects.back().right++;
+            else rects.push_back({(LONG)x, (LONG)y, (LONG)x + 1, (LONG)y + 1});
+        }
+        bool same = row > above && rects.size() - row == row - above;
+        for (size_t i = 0; same && i < row - above; i++)
+            same = rects[above + i].left == rects[row + i].left && rects[above + i].right == rects[row + i].right;
+        if (same) {                                         /* like the row above: make that one taller */
+            for (size_t i = above; i < row; i++) rects[i].bottom++;
+            rects.resize(row);
+        } else above = row;
+    }
+    if (rects.empty()) return nullptr;
+    std::vector<BYTE> data(sizeof(RGNDATAHEADER) + rects.size() * sizeof(RECT));
+    auto *rd = (RGNDATA *)data.data();
+    rd->rdh = {sizeof(RGNDATAHEADER), RDH_RECTANGLES, (DWORD)rects.size(), 0, {0, 0, (LONG)w, (LONG)h}};
+    memcpy(rd->Buffer, rects.data(), rects.size() * sizeof(RECT));
+    return ExtCreateRegion(nullptr, (DWORD)data.size(), rd);
+}
+
 /* FakeTarget : IDCompositionTarget */
 struct FakeTarget final : IDCompositionTarget
 {
@@ -402,6 +437,7 @@ struct FakeTarget final : IDCompositionTarget
     ID3D11Texture2D   *stagingTex = nullptr;
     UINT               stagingW  = 0, stagingH = 0;
     BYTE              *gdiBuf    = nullptr;   /* contiguous BGRA row buffer */
+    HRGN               solid     = nullptr;   /* what of it can be seen, only for windows in a popup */
 
     FakeTarget(HWND h)
         : hwnd(h), exstyle(h ? GetWindowLong(h, GWL_EXSTYLE) : 0)
@@ -429,6 +465,7 @@ struct FakeTarget final : IDCompositionTarget
         if (stagingTex) stagingTex->Release();
         if (d3dDev)     d3dDev->Release();
         free(gdiBuf);
+        if (solid)      DeleteObject(solid);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
@@ -518,6 +555,11 @@ struct FakeTarget final : IDCompositionTarget
         ctx2->Unmap(stagingTex, 0);
         ctx2->Release();
 
+        if (inPopupTree) {
+            if (solid) DeleteObject(solid);
+            solid = solid_part(gdiBuf, w, h);
+        }
+
         /* GDI blit to HWND */
         HDC hdc = GetDC(hwnd);
         if (!hdc) return false;
@@ -585,6 +627,50 @@ struct FakeTarget final : IDCompositionTarget
         return false;
     }
 };
+
+/* Cuts popup `top` to what its targets show, and the web pages in it that draw themselves */
+static void shape_popup(HWND top, const std::vector<FakeTarget *> &targets)
+{
+    if ((GetWindowLongW(top, GWL_STYLE) & WS_CAPTION) == WS_CAPTION || !IsWindowVisible(top)) return;
+    RECT box;
+    GetWindowRect(top, &box);
+    HRGN all = CreateRectRgn(0, 0, 0, 0), now = CreateRectRgn(0, 0, 0, 0), whole = CreateRectRgn(0, 0, box.right - box.left, box.bottom - box.top);
+    for (auto *t : targets) {
+        if (!t->solid || !IsWindowVisible(t->hwnd) || GetAncestor(t->hwnd, GA_ROOT) != top) continue;
+        POINT p = {0, 0};
+        ClientToScreen(t->hwnd, &p);
+        OffsetRgn(t->solid, p.x - box.left, p.y - box.top);
+        CombineRgn(all, all, t->solid, RGN_OR);
+        OffsetRgn(t->solid, box.left - p.x, box.top - p.y);
+    }
+    RECT any;
+    if (GetRgnBox(all, &any) != NULLREGION) {               /* nothing yet: leave it as it is */
+        struct Pages { HRGN all; RECT box; } pages = {all, box};
+        EnumChildWindows(top, [](HWND h, LPARAM lp) -> BOOL {
+            auto *p = (Pages *)lp;
+            char cls[32] = {};
+            GetClassNameA(h, cls, sizeof(cls));
+            RECT r;
+            if (strncmp(cls, "Chrome_WidgetWin", 16) || !IsWindowVisible(h) || !GetWindowRect(h, &r)) return TRUE;
+            HRGN page = CreateRectRgn(r.left - p->box.left, r.top - p->box.top, r.right - p->box.left, r.bottom - p->box.top);
+            CombineRgn(p->all, p->all, page, RGN_OR);
+            DeleteObject(page);
+            return TRUE;
+        }, (LPARAM)&pages);
+        CombineRgn(all, all, whole, RGN_AND);
+        bool cut = !EqualRgn(all, whole), had = GetWindowRgn(top, now) != ERROR;
+        if (cut ? !had || !EqualRgn(all, now) : had && GetPropA(top, CSP_SHAPED)) {
+            LOG("popup %p cut to %ld,%ld..%ld,%ld of %ldx%ld", top, any.left, any.top, any.right, any.bottom, box.right - box.left, box.bottom - box.top);
+            if (cut) SetPropA(top, CSP_SHAPED, (HANDLE)1);
+            else RemovePropA(top, CSP_SHAPED);
+            SetWindowRgn(top, cut ? all : nullptr, TRUE);
+            if (cut) all = nullptr;                         /* the window owns it now */
+        }
+    }
+    if (all) DeleteObject(all);
+    DeleteObject(now);
+    DeleteObject(whole);
+}
 
 /* FakeSurface : IDCompositionSurface */
 struct FakeSurface final : IDCompositionSurface
@@ -703,6 +789,12 @@ struct FakeDevice final : IDCompositionDesktopDevice
             if (isPaint && !t->inPopupTree) continue;
             t->commit_visual(t->root);
         }
+        std::vector<HWND> tops;
+        for (auto *t : targets) {
+            HWND top = t->solid ? GetAncestor(t->hwnd, GA_ROOT) : nullptr;
+            if (top && std::find(tops.begin(), tops.end(), top) == tops.end()) tops.push_back(top);
+        }
+        for (HWND top : tops) shape_popup(top, targets);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE WaitForCommitCompletion()                         override { return S_OK; }
