@@ -854,8 +854,11 @@ _bundle_freetype() {
 _launcher_head() {
     cat << LAUNCHEOF
 #!/usr/bin/env bash
+# as it was, for programs of the desktop that Clip Studio starts (browser, file manager, file dialog)
+export CSPENGUIN_HOST_PATH="\$PATH"
+export CSPENGUIN_HOST_LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH="$FREETYPE_DIR/lib64:$FREETYPE_DIR/lib32:\${LD_LIBRARY_PATH:-}"
-export PATH="$WINE_DIR/bin:\$PATH"
+export PATH="$LAUNCHER_DIR/bin:$WINE_DIR/bin:\$PATH"
 export WINESERVER="$WINESERVER_BIN"
 export WINEPREFIX="$WINEPREFIX"
 # your own settings, they stay when this script is written again: lines like CSPENGUIN_DPI=96, see the README
@@ -893,6 +896,23 @@ LAUNCHEOF
 }
 
 _write_launchers() {
+    mkdir -p "$LAUNCHER_DIR/bin"
+    # Wine opens links and folders through xdg-open. The browser must not get Wine's libraries and settings.
+    cat > "$LAUNCHER_DIR/bin/xdg-open" << 'LAUNCHEOF'
+#!/usr/bin/env bash
+export PATH="${CSPENGUIN_HOST_PATH:-/usr/local/bin:/usr/bin:/bin}"
+if [[ -n "${CSPENGUIN_HOST_LD_LIBRARY_PATH:-}" ]]; then
+    export LD_LIBRARY_PATH="$CSPENGUIN_HOST_LD_LIBRARY_PATH"
+else
+    unset LD_LIBRARY_PATH
+fi
+for _v in $(compgen -e); do
+    case "$_v" in WINE*|DXVK_*|CSPENGUIN_*|STAGING_*|WEBVIEW2_*) unset "$_v" ;; esac
+done
+exec xdg-open "$@"
+LAUNCHEOF
+    chmod +x "$LAUNCHER_DIR/bin/xdg-open"
+
     {
         _launcher_head "--disable-background-networking --no-first-run --disable-sync "
         cat << LAUNCHEOF
@@ -909,12 +929,13 @@ for _MATS_DIR in "\$_CSP_USER/Documents/CELSYS" "\$_CSP_USER/AppData/Roaming/CEL
 done
 wait
 
-if [[ -n "\$1" ]] && command -v winepath &>/dev/null; then
-    WIN_PATH="\$(WINEPREFIX="$WINEPREFIX" winepath --windows "\$1")"
-    wine "\$CSP_EXE" "\$WIN_PATH" &
-else
-    wine "\$CSP_EXE" &
-fi
+case "\${1:-}" in
+    "")                wine "\$CSP_EXE" & ;;
+    clipstudiopaint:*) wine "\$CSP_EXE" -url "\$1" & ;;                 # a link in a browser
+    file://*)          _f="\${1#file://}"; _f="/\${_f#*/}"; _f="\${_f//\\\\/\\\\\\\\}"
+                       wine "\$CSP_EXE" "\$(winepath --windows "\$(printf '%b' "\${_f//%/\\\\x}")")" & ;;
+    *)                 wine "\$CSP_EXE" "\$(winepath --windows "\$1")" & ;;
+esac
 WINE_PID=\$!
 
 # without the window fix in dcomp.dll Clip Studio can get stuck in fullscreen
@@ -947,6 +968,9 @@ LAUNCHEOF
     {
         _launcher_head ""
         cat << LAUNCHEOF
+case "\${1:-}" in
+    clipstudio:*) exec wine "$STUDIO_EXE" -url "\$1" ;;                 # a link in a browser
+esac
 exec wine "$STUDIO_EXE"
 LAUNCHEOF
     } > "$LAUNCHER_STUDIO"
@@ -1628,11 +1652,11 @@ mkdir -p "$HOME/.local/share/applications"
 cat > "$DESKTOP_FILE" << EOF
 [Desktop Entry]
 Name=Clip Studio Paint
-Exec=$LAUNCH_SCRIPT %f
+Exec=$LAUNCH_SCRIPT %u
 Terminal=false
 Type=Application
 Categories=Graphics;
-MimeType=application/x-clip;
+MimeType=application/x-clip;x-scheme-handler/clipstudiopaint;
 StartupWMClass=clipstudiopaint.exe
 Icon=$ICON_PAINT
 EOF
@@ -1640,10 +1664,11 @@ EOF
 cat > "$DESKTOP_STUDIO" << EOF
 [Desktop Entry]
 Name=CLIP STUDIO
-Exec=$LAUNCHER_STUDIO
+Exec=$LAUNCHER_STUDIO %u
 Terminal=false
 Type=Application
 Categories=Graphics;
+MimeType=x-scheme-handler/clipstudio;
 StartupWMClass=clipstudio.exe
 Icon=$ICON_STUDIO
 EOF
@@ -1652,8 +1677,11 @@ chmod +x "$DESKTOP_FILE" "$DESKTOP_STUDIO"
 ok "desktop entries"
 
 if [[ "${XDG_CURRENT_DESKTOP:-}" == *"KDE"* ]]; then
-    cp "$DESKTOP_FILE"   "$HOME/Desktop/clipstudiopaint.desktop" 2>/dev/null || true
-    cp "$DESKTOP_STUDIO" "$HOME/Desktop/clipstudio.desktop"      2>/dev/null || true
+    # the folder has another name in other languages
+    _desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+    [[ -d "$_desktop_dir" && "$_desktop_dir" != "$HOME" ]] || _desktop_dir="$HOME/Desktop"
+    cp "$DESKTOP_FILE"   "$_desktop_dir/clipstudiopaint.desktop" 2>/dev/null || true
+    cp "$DESKTOP_STUDIO" "$_desktop_dir/clipstudio.desktop"      2>/dev/null || true
 
     _kwinrc="$HOME/.config/kwinrulesrc"
     _kwc="" _krc=""

@@ -8,13 +8,16 @@ DOWNLOAD_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/csp-install"
 
 DESKTOP_FILE="$HOME/.local/share/applications/clipstudiopaint.desktop"
 DESKTOP_STUDIO="$HOME/.local/share/applications/clipstudio.desktop"
-DESKTOP_SHORTCUT="$HOME/Desktop/clipstudiopaint.desktop"
-DESKTOP_SHORTCUT_STUDIO="$HOME/Desktop/clipstudio.desktop"
 
 THUMBNAILER_BIN="$HOME/.local/bin/clip-thumbnailer"
 THUMBNAILER_ENTRY="$HOME/.local/share/thumbnailers/clip.thumbnailer"
 MIME_FILE="$HOME/.local/share/mime/packages/clip.xml"
 SETTINGS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cspenguin.conf"
+_desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+[[ -n "$_desktop_dir" && "$_desktop_dir" != "$HOME" ]] || _desktop_dir="$HOME/Desktop"
+
+DESKTOP_SHORTCUT="$_desktop_dir/clipstudiopaint.desktop"
+DESKTOP_SHORTCUT_STUDIO="$_desktop_dir/clipstudio.desktop"
 
 ok()    { echo "  + $1"; }
 warn()  { echo "  ! $1"; }
