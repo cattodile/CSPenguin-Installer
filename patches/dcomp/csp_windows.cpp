@@ -246,6 +246,7 @@ void csp_windows_init()
     const WCHAR *file = wcsrchr(exe, L'\\');
     for (auto &p : PROGRAMS) if (file && !_wcsicmp(file + 1, p.exe)) g_prefix = p.classes;
     if (!g_prefix) return;
+    csp_dialogs_init();
     if (GetEnvironmentVariableW(L"CSPENGUIN_WINDOW_FIX", env, ARRAYSIZE(env)) && env[0] == L'0') return;
 
     static const struct { const char *name; void *mine; void **orig; } hooks[] = {

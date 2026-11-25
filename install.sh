@@ -877,6 +877,8 @@ export __GL_SHADER_DISK_CACHE=1
 export __GL_SHADER_DISK_CACHE_PATH="$WINEPREFIX"
 export RADV_PERFTEST=gpl
 export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-compositing --disable-gpu-vsync --in-process-gpu $1--disable-renderer-accessibility --disable-extensions --disable-component-extensions-with-background-pages --disk-cache-size=33554432 --disable-features=msEdgeSidebar"
+# the desktop's own file dialogs; set it to nothing for Wine's: CSPENGUIN_HELPER= csp-launch.sh
+export CSPENGUIN_HELPER="\${CSPENGUIN_HELPER-$LAUNCHER_DIR/bin/csp-desktop}"
 
 # Clip Studio's size follows the desktop's scaling (Xft.dpi: 96 = 100 %, 120 = 125 %). CSPENGUIN_DPI: a number, or off.
 # A size that was set in winecfg stays.
@@ -897,6 +899,8 @@ LAUNCHEOF
 
 _write_launchers() {
     mkdir -p "$LAUNCHER_DIR/bin"
+    ensure_asset "patches/desktop/csp-desktop" "$SCRIPT_DIR/patches/desktop/csp-desktop"
+    install -m755 "$SCRIPT_DIR/patches/desktop/csp-desktop" "$LAUNCHER_DIR/bin/csp-desktop"
     # Wine opens links and folders through xdg-open. The browser must not get Wine's libraries and settings.
     cat > "$LAUNCHER_DIR/bin/xdg-open" << 'LAUNCHEOF'
 #!/usr/bin/env bash

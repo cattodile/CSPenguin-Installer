@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Clip Studio's connection to the desktop. Needs nothing but Python 3 itself.
+
+  csp-desktop dialog BASE                 the desktop's own file dialog: KDE's through kdialog, all others through
+                                          xdg-desktop-portal. dcomp.dll starts this, see csp_dialogs.cpp
+
+`dialog` reads BASE.ask, lines "key<TAB>value" up to an empty line:
+  kind open|save|folder    title TEXT    parent X-WINDOW-ID (hex)    place X Y WIDTH HEIGHT (of the parent)
+  folder PATH    name FILE-NAME    multiple 1    filter LABEL<TAB>PATTERN;PATTERN (one line each)    current NUMBER
+puts its process id into BASE.run, and the answer into BASE.answer, fields that end in a 0 byte: "ok", number of the
+filter used (0: unknown), path, path, ...; or "cancel"; or "failed", reason: then the caller shows Wine's dialog.
+"""
+import os, shutil, socket, struct, subprocess, sys, time
+from urllib.parse import unquote_to_bytes, urlsplit
+
+PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
+
+
+class Bus:
+    """as much of D-Bus as a portal needs"""
+
+    def __init__(self):
+        addresses = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{os.getuid()}/bus"
+        for address in addresses.split(";"):
+            opts = dict(o.split("=", 1) for o in address.partition(":")[2].split(",") if "=" in o)
+            if address.startswith("unix:") and ("path" in opts or "abstract" in opts):
+                break
+        else:
+            raise OSError("no session bus")
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(unquote_to_bytes(opts["path"]) if "path" in opts else b"\0" + unquote_to_bytes(opts["abstract"]))
+        self.sock.sendall(b"\0AUTH EXTERNAL " + str(os.getuid()).encode().hex().encode() + b"\r\n")
+        answer = b""
+        while not answer.endswith(b"\r\n"):
+            answer += self.sock.recv(1) or b"\r\n"
+        if not answer.startswith(b"OK"):
+            raise OSError("the session bus refused the login")
+        self.sock.sendall(b"BEGIN\r\n")
+        self.serial = 0
+        bus = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+        self.name = self.call(*bus, "Hello")[0]
+        self.bus = bus
+
+    def call(self, dest, path, interface, member, signature="", *args):
+        self.serial += 1
+        body = Writer()
+        for sig, value in zip(split(signature), args):
+            body.put(sig, value)
+        head = Writer()
+        fields = [(1, ("o", path)), (2, ("s", interface)), (3, ("s", member)), (6, ("s", dest))]
+        if signature:
+            fields.append((8, ("g", signature)))
+        head.put("(yyyyuua(yv))", (ord("l"), 1, 0, 1, len(body.data), self.serial, fields))
+        head.align(8)
+        self.sock.sendall(head.data + body.data)
+        serial = self.serial
+        while True:
+            kind, fields, values = self.read()
+            if kind in (2, 3) and fields.get(5) == serial:
+                if kind == 3:
+                    raise OSError(f"{fields.get(4)}: {values[0] if values else ''}")
+                return values
+
+    def read(self):
+        """-> kind of message, header fields, values"""
+        def get(n):
+            data = b""
+            while len(data) < n:
+                part = self.sock.recv(n - len(data))
+                if not part:
+                    raise OSError("the session bus hung up")
+                data += part
+            return data
+        start = get(16)
+        order = "<" if start[:1] == b"l" else ">"
+        length, _, fields = struct.unpack_from(order + "III", start, 4)
+        head = start + get((fields + 7) // 8 * 8)
+        fields = dict(Reader(head, order, 12).get("a(yv)"))
+        body = Reader(get(length), order)
+        return start[1], fields, [body.get(s) for s in split(fields.get(8, ""))]
+
+
+FIXED = {"y": "B", "n": "h", "q": "H", "i": "i", "u": "I", "x": "q", "t": "Q", "d": "d", "b": "I", "h": "I"}
+ALIGN = {**{k: struct.calcsize(v) for k, v in FIXED.items()}, "s": 4, "o": 4, "g": 1, "v": 1, "a": 4, "(": 8, "{": 8}
+
+
+def split(sig):
+    """'sa{sv}u' -> ['s', 'a{sv}', 'u']"""
+    out, i = [], 0
+    while i < len(sig):
+        j = i
+        while sig[j] == "a":
+            j += 1
+        if sig[j] in "({":
+            depth = 1
+            while depth:
+                j += 1
+                depth += (sig[j] in "({") - (sig[j] in ")}")
+        out.append(sig[i:j + 1])
+        i = j + 1
+    return out
+
+
+class Writer:
+    def __init__(self):
+        self.data = b""
+
+    def align(self, n):
+        self.data += bytes(-len(self.data) % n)
+
+    def put(self, sig, value):
+        c = sig[0]
+        self.align(ALIGN[c])
+        if c in FIXED:
+            self.data += struct.pack("<" + FIXED[c], value)
+        elif c in "sog":
+            raw = value.encode("utf-8", "surrogateescape")
+            self.data += struct.pack("<B" if c == "g" else "<I", len(raw)) + raw + b"\0"
+        elif c == "v":                                      # value: (signature, value)
+            self.put("g", value[0])
+            self.put(*value)
+        elif c == "a":
+            at = len(self.data)
+            self.data += bytes(4)
+            self.align(ALIGN[sig[1]])
+            begin = len(self.data)
+            for item in value.items() if isinstance(value, dict) else value:
+                self.put(sig[1:], item)
+            self.data = self.data[:at] + struct.pack("<I", len(self.data) - begin) + self.data[at + 4:]
+        else:
+            for s, v in zip(split(sig[1:-1]), value):
+                self.put(s, v)
+
+
+class Reader:
+    def __init__(self, data, order, at=0):
+        self.data, self.order, self.at = data, order, at
+
+    def get(self, sig):
+        c = sig[0]
+        self.at += -self.at % ALIGN[c]
+        if c in FIXED:
+            value, = struct.unpack_from(self.order + FIXED[c], self.data, self.at)
+            self.at += ALIGN[c]
+            return value
+        if c in "sog":
+            n = self.data[self.at] if c == "g" else struct.unpack_from(self.order + "I", self.data, self.at)[0]
+            self.at += 1 if c == "g" else 4
+            self.at += n + 1
+            return self.data[self.at - n - 1:self.at - 1].decode("utf-8", "surrogateescape")
+        if c == "v":
+            return self.get(self.get("g"))
+        if c == "a":
+            n = self.get("u")
+            self.at += -self.at % ALIGN[sig[1]]
+            end, out = self.at + n, []
+            while self.at < end:
+                out.append(self.get(sig[1:]))
+            return dict(out) if sig[1] == "{" else out
+        return tuple(self.get(s) for s in split(sig[1:-1]))
+
+
+def clean_environment():
+    """without what the launch scripts set for Wine: the desktop's programs must not get Wine's libraries"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WINE", "DXVK_", "CSPENGUIN_"))}
+    env.pop("LD_LIBRARY_PATH", None)
+    for name in ("PATH", "LD_LIBRARY_PATH"):
+        if os.environ.get("CSPENGUIN_HOST_" + name):
+            env[name] = os.environ["CSPENGUIN_HOST_" + name]
+    return env
+
+
+def patterns(text):
+    """"*.tif;*tiff;*.tif" -> ["*.tif", "*.tiff"]"""
+    found = (p.strip() for p in text.split(";"))
+    return list(dict.fromkeys("*." + p[1:] if p[:1] == "*" and p[1:].isalnum() else p for p in found if p))
+
+
+def dialog(lines):
+    ask, filters = {}, []
+    for line in lines:
+        key, _, value = line.rstrip("\r").partition("\t")
+        if key == "filter":
+            label, _, value = value.partition("\t")
+            filters.append((label, patterns(value)))
+        elif key:
+            ask[key] = value
+    ask["current"] = min(max(int(ask.get("current") or 1), 1), max(len(filters), 1))
+    if not os.path.isdir(ask.get("folder", "")):
+        ask["folder"] = ""
+    # KDE's portal cannot tie its dialog to an X11 window under Wayland: it would have a place of its own in the taskbar
+    # and disappear behind Clip Studio. kdialog shows the same dialog, and can.
+    env = clean_environment()
+    if "KDE" in env.get("XDG_CURRENT_DESKTOP", "").split(":") and env.get("DISPLAY") and ask.get("parent"):
+        program = shutil.which("kdialog", path=env.get("PATH"))
+        if program:
+            return kdialog(program, env, ask, filters)
+    return portal(ask, filters)
+
+
+def kdialog(program, env, ask, filters):
+    kind = ask.get("kind", "open")
+    command = [program, "--attach", str(int(ask["parent"], 16)), "--title", ask.get("title") or {"save": "Save as", "folder": "Choose a folder"}.get(kind, "Open")]
+    folder = ask["folder"] or os.path.expanduser("~")
+    if kind == "folder":
+        command += ["--getexistingdirectory", folder]
+    else:
+        def clean(label):                                   # "PNG (*.png)": the dialog adds the patterns itself
+            return label.partition("(")[0].strip().replace("|", " ").replace("/", " ") or label
+        order = filters[ask["current"] - 1:] + filters[:ask["current"] - 1]     # it starts with the first one
+        text = "|".join(f"{clean(l)} ({' '.join('*' if q == '*.*' else q.lower() for q in p)})" for l, p in order)
+        if kind == "open" and ask.get("multiple") == "1":
+            command += ["--multiple", "--separate-output"]
+        command += ["--getsavefilename" if kind == "save" else "--getopenfilename",
+                    os.path.join(folder, ask.get("name", "") if kind == "save" else ""), text or "*"]
+    r = subprocess.Popen(command, env={**env, "QT_QPA_PLATFORM": "xcb"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE)
+    if ask.get("place"):
+        bring_over(r, env, *map(int, ask["place"].split()))
+    out, err = r.communicate()
+    paths = [p for p in out.decode("utf-8", "surrogateescape").split("\n") if p]
+    if r.returncode == 1 and not paths:
+        return ["cancel"]
+    if r.returncode or not paths or not all(p.startswith("/") for p in paths):
+        raise OSError(f"kdialog: {r.returncode} {err.decode(errors='replace')[-300:]}")
+    return ["ok", "0", *paths]                              # it does not say which filter, the extension has to
+
+
+def bring_over(process, env, x, y, w, h):
+    """kdialog opens on a monitor of its own choice: to the middle of the window x y w h with it"""
+    if not shutil.which("wmctrl", path=env.get("PATH")):
+        return
+    for _ in range(100):
+        for line in subprocess.run(["wmctrl", "-lpG"], env=env, capture_output=True, text=True, errors="replace").stdout.splitlines():
+            window, _, pid, _, _, width, height = line.split()[:7]          # it reports wrong positions, but right sizes
+            if pid == str(process.pid):
+                width, height = min(int(width), w), min(int(height), h)
+                subprocess.run(["wmctrl", "-i", "-r", window, "-e",
+                                f"0,{x + (w - width) // 2},{y + (h - height) // 2},{width},{height}"], env=env)
+                return
+        if process.poll() is not None:
+            return
+        time.sleep(0.05)
+
+
+def portal(ask, filters):
+    both = [(label, [(0, "*" if p == "*.*" else p) for q in ps for p in dict.fromkeys((q.lower(), q.upper()))])
+            for label, ps in filters]                       # portals tell upper from lower case
+    kind = ask.get("kind", "open")
+    opts = {"handle_token": ("s", f"cspenguin{os.getpid()}"), "modal": ("b", 1)}
+    folder = ask["folder"]
+    if folder:
+        opts["current_folder"] = ("ay", folder.encode("utf-8", "surrogateescape") + b"\0")
+    if kind == "folder":
+        opts["directory"] = ("b", 1)
+    elif filters:
+        opts["filters"] = ("a(sa(us))", both)
+        opts["current_filter"] = ("(sa(us))", both[ask["current"] - 1])
+    if kind == "open" and ask.get("multiple") == "1":
+        opts["multiple"] = ("b", 1)
+    if kind == "save":
+        name = ask.get("name", "")
+        opts["current_name"] = ("s", name)
+        if name and folder and os.path.isfile(os.path.join(folder, name)):
+            opts["current_file"] = ("ay", os.path.join(folder, name).encode("utf-8", "surrogateescape") + b"\0")
+
+    bus = Bus()
+    interface = "org.freedesktop.portal.FileChooser"
+    if kind == "folder":
+        version, = bus.call(*PORTAL, "org.freedesktop.DBus.Properties", "Get", "ss", interface, "version")
+        if version < 3:
+            raise OSError("this portal cannot choose folders")
+    handle = f"{PORTAL[1]}/request/{bus.name[1:].replace('.', '_')}/{opts['handle_token'][1]}"
+    bus.call(*bus.bus, "AddMatch", "s", "type='signal',interface='org.freedesktop.portal.Request',member='Response'")
+    parent = f"x11:{ask['parent']}" if ask.get("parent") else ""
+    begin = time.monotonic()
+    handles = {handle, bus.call(*PORTAL, interface, "SaveFile" if kind == "save" else "OpenFile", "ssa{sv}",
+                                parent, ask.get("title", ""), opts)[0]}
+    while True:
+        message, fields, values = bus.read()
+        if message == 4 and fields.get(3) == "Response" and fields.get(1) in handles:
+            break
+        if message == 4 and fields.get(3) == "NameOwnerChanged" and values[0] == PORTAL[0] and not values[2]:
+            raise OSError("the portal went away")
+    code, results = values
+    if code == 1 or code == 2 and time.monotonic() - begin > 0.7:           # 2: closed with Escape (GTK), or never shown
+        return ["cancel"]
+    if code:
+        raise OSError("the portal gave up")
+    paths = []
+    for uri in results.get("uris", []):
+        if urlsplit(uri).scheme != "file":
+            raise OSError("not a local file")
+        paths.append(unquote_to_bytes(uri[7:]).decode("utf-8", "surrogateescape"))
+    used = results.get("current_filter", ("",))[0]
+    return ["ok", str(next((i for i, f in enumerate(filters, 1) if f[0] == used), 0)), *paths]
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "dialog":
+        base = sys.argv[2]
+        with open(base + ".run", "w") as f:
+            f.write(str(os.getpid()))
+        try:
+            with open(base + ".ask", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                answer = dialog(f.read().split("\n"))
+        except Exception as e:                              # whatever it is: Wine's own dialog is the way out
+            answer = ["failed", f"{type(e).__name__}: {e}"]
+        with open(base + ".tmp", "wb") as f:
+            f.write(b"".join(a.encode("utf-8", "surrogateescape") + b"\0" for a in answer))
+        os.rename(base + ".tmp", base + ".answer")
+    else:
+        sys.exit(__doc__)

@@ -87,6 +87,8 @@ check "desktop entry: clipstudio" "$HOME/.local/share/applications/clipstudio.de
 check "thumbnailer binary" "$HOME/.local/bin/clip-thumbnailer"
 check "MIME type: clip.xml" "$HOME/.local/share/mime/packages/clip.xml"
 check "thumbnailer entry" "$HOME/.local/share/thumbnailers/clip.thumbnailer"
+check "desktop helper (file dialogs)" "$LAUNCHER_DIR/bin/csp-desktop"
+command -v python3 >/dev/null && ok "python3" || warn "python3 not found: Wine's own file dialogs are used"
 
 echo ""
 echo "[wineserver service]"
