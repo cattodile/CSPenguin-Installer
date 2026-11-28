@@ -3,6 +3,7 @@
 #include <string>
 void csp_windows_init();                                    // called while the program is being loaded
 void csp_dialogs_init();
+void csp_clipboard_init();
 void csp_web_init();                                        // on the main window's thread
 bool csp_hook(const char *dll, const char *name, void *mine, void **orig);  // one function the main program imports
 void csp_log(const char *fmt, ...);                         // to C:\dcomp-csp.log, when CSPENGUIN_LOG=1
