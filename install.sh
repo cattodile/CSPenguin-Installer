@@ -1007,6 +1007,81 @@ WantedBy=default.target
 EOF
 }
 
+# ============================================================
+# .clip files: previews in file managers, full pictures in image viewers
+# ============================================================
+_install_clip_files() {
+    local src="$SCRIPT_DIR/patches/clip-image" data="$HOME/.local/share" thumb="$HOME/.local/bin/clip-thumbnailer"
+    local view="$LAUNCHER_DIR/bin/clip-image" plugin="$LAUNCHER_DIR/qt6/imageformats/libcspenguin-clip.so" f built
+
+    ensure_asset "patches/thumbnailer/clip-thumbnailer" "$SCRIPT_DIR/patches/thumbnailer/clip-thumbnailer"
+    [[ -x "$thumb" ]] || install -Dm755 "$SCRIPT_DIR/patches/thumbnailer/clip-thumbnailer" "$thumb"
+    for f in clip-image build.sh clip-image.cpp clipfile.cpp clipfile.h qt-plugin.cpp qt-plugin.json; do
+        ensure_asset "patches/clip-image/$f" "$src/$f"
+    done
+    install -Dm755 "$src/clip-image" "$view"
+
+    mkdir -p "$data/mime/packages" "$data/thumbnailers" "$data/applications"
+    cat > "$data/mime/packages/clip.xml" << 'MIMEEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-clip">
+    <comment>Clip Studio Paint file</comment>
+    <alias type="application/x-clipstudio"/>
+    <magic priority="80"><match type="string" offset="0" value="CSFCHUNK"/></magic>
+    <glob pattern="*.clip" weight="80"/>
+  </mime-type>
+</mime-info>
+MIMEEOF
+    update-mime-database "$data/mime" 2>/dev/null || true
+
+    # GNOME, Cinnamon, MATE, Xfce and KDE (Frameworks 6) all read these
+    cat > "$data/thumbnailers/clip.thumbnailer" << THUMBEOF
+[Thumbnailer Entry]
+TryExec=$thumb
+Exec=$thumb %i %o
+MimeType=application/x-clip;
+THUMBEOF
+    if [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* && ! -x /usr/local/bin/clip-thumbnailer ]]; then
+        info "GNOME Files runs preview programs in a sandbox that shows only /usr. For previews there, copy it yourself:"
+        info "  sudo install -m755 $thumb /usr/local/bin/clip-thumbnailer"
+        info "  and put that path into $data/thumbnailers/clip.thumbnailer"
+    fi
+    ok ".clip previews in file managers"
+
+    # any image viewer: "Open with > Clip Studio picture" makes a PNG of all layers and opens it
+    cat > "$data/applications/cspenguin-clip-view.desktop" << VIEWEOF
+[Desktop Entry]
+Name=Clip Studio picture (view only)
+Comment=Shows a .clip file in full size in your image viewer
+Exec=$LAUNCHER_DIR/bin/csp-desktop view %f
+Terminal=false
+Type=Application
+NoDisplay=true
+Icon=image-x-generic
+MimeType=application/x-clip;
+VIEWEOF
+
+    # Viewers made with Qt 6 (Gwenview, digiKam, qView...) open it themselves with a plugin. It only works with the Qt
+    # version it was built with or a newer one, so it is built here.
+    built="$(mktemp -d)"
+    if command -v g++ >/dev/null && pkg-config --exists Qt6Gui sqlite3 zlib 2>/dev/null \
+            && "$src/build.sh" "$built" plugin >> "${LOG_FILE:-/dev/null}" 2>&1 && [[ -f "$built/imageformats/libcspenguin-clip.so" ]]; then
+        install -Dm755 "$built/imageformats/libcspenguin-clip.so" "$plugin"
+        mkdir -p "$HOME/.config/environment.d"
+        cat > "$HOME/.config/environment.d/60-cspenguin.conf" << ENVEOF
+# lets image viewers open Clip Studio Paint's .clip files
+QT_PLUGIN_PATH=$LAUNCHER_DIR/qt6\${QT_PLUGIN_PATH:+:\$QT_PLUGIN_PATH}
+ENVEOF
+        "$LAUNCHER_DIR/bin/csp-desktop" associate org.kde.gwenview.desktop com.interversehq.qView.desktop org.nomacs.ImageLounge.desktop 2>/dev/null || true
+        ok ".clip files in Gwenview and other Qt image viewers (after the next login)"
+    elif [[ ! -f "$plugin" ]]; then
+        info "no Qt 6 development files: .clip files open in image viewers through \"Clip Studio picture (view only)\""
+    fi
+    rm -rf "$built"
+    update-desktop-database "$data/applications" 2>/dev/null || true
+}
+
 _install_patches() {
     local _patches_win="$SCRIPT_DIR/patches/x86_64-windows-wine${WINE_VERSION}"
     local _patches_unix="$SCRIPT_DIR/patches/x86_64-unix-wine${WINE_VERSION}"
@@ -1205,6 +1280,7 @@ if [[ $UPDATE_WINE -eq 1 ]]; then
 
         _write_launchers
         info "launcher scripts regenerated"
+        _install_clip_files
 
         # refresh desktop database
         update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
@@ -1615,39 +1691,38 @@ if [[ $DRY_RUN -eq 1 ]]; then
     if [[ "${XDG_CURRENT_DESKTOP:-}" == *"KDE"* ]]; then
         ok "KDE window rules (dry run)"
     fi
-    ok ".clip thumbnails + MIME type (dry run)"
+    ok ".clip previews and image viewers (dry run)"
 else
 
 # --- APP ICONS ---
-# We pull the icons from the Wikimedea Commons and avoid shipping them in the repo to comply with trademark laws.
-# This way if an icon is missing for some reason we still have a backup icon to use.
-ICON_THEME_DIR="$HOME/.local/share/icons/hicolor/512x512/apps"
+# They come from the installed programs, or else from the Wikimedia Commons. We avoid shipping them in the repo to comply
+# with trademark laws.
+ICON_THEME_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
 ICON_PAINT="$ICON_THEME_DIR/clipstudiopaint.png"
 ICON_STUDIO="$ICON_THEME_DIR/clipstudio.png"
 ICON_URL="https://upload.wikimedia.org/wikipedia/commons/1/14/Clipstudiopaint_app_logo.png"
 mkdir -p "$ICON_THEME_DIR"
 
-_fetch_icon() {
-    local dest="$1"
-    if [[ -f "$dest" ]] && file "$dest" | grep -q 'PNG image'; then
-        ok "icon: $(basename "$dest") (cached)"
-        return
-    fi
-    local tmp="${dest}.part"
-    if wget -q --timeout=30 --tries=3 -O "$tmp" "$ICON_URL" && file "$tmp" | grep -q 'PNG image'; then
+# both programs have the same one, so Clip Studio's gets a small mark: two equal ones in a taskbar look like one program
+# that is there twice
+_program_icon() {
+    local kind="$1" program="$2" dest="$3" tmp="$3.part"
+    if "$LAUNCHER_DIR/bin/csp-desktop" "$kind" "$program" "$tmp" 2>/dev/null \
+        || { wget -q --timeout=30 --tries=3 -O "$tmp" "$ICON_URL" && head -c4 "$tmp" | grep -q PNG; }; then
         mv "$tmp" "$dest"
+        # earlier versions put a download there
+        rm -f "$HOME/.local/share/icons/hicolor/512x512/apps/$(basename "$dest")"
         ok "icon: $(basename "$dest")"
     else
         rm -f "$tmp" 2>/dev/null || true
-        warn "icon download failed: $(basename "$dest")"
+        [[ -f "$dest" ]] || warn "no icon: $(basename "$dest")"
     fi
 }
 
-_fetch_icon "$ICON_PAINT"
-_fetch_icon "$ICON_STUDIO"
-
 _write_launchers
 ok "launch scripts"
+_program_icon icon        "$CSP_INSTALL_PATH" "$ICON_PAINT"
+_program_icon marked-icon "$STUDIO_EXE"       "$ICON_STUDIO"
 
 DESKTOP_FILE="$HOME/.local/share/applications/clipstudiopaint.desktop"
 DESKTOP_STUDIO="$HOME/.local/share/applications/clipstudio.desktop"
@@ -1782,43 +1857,7 @@ fi
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
-THUMBNAILER_SRC="$SCRIPT_DIR/patches/thumbnailer/clip-thumbnailer"
-THUMBNAILER_BIN="$HOME/.local/bin/clip-thumbnailer"
-ensure_asset "patches/thumbnailer/clip-thumbnailer" "$THUMBNAILER_SRC"
-
-mkdir -p "$HOME/.local/bin"
-if [[ -x "$THUMBNAILER_BIN" ]]; then
-    ok ".clip thumbnails (already installed)"
-else
-    install -Dm755 "$THUMBNAILER_SRC" "$THUMBNAILER_BIN"
-
-    _MIME_DIR="$HOME/.local/share/mime"
-    mkdir -p "$_MIME_DIR/packages"
-    if [[ ! -f "$_MIME_DIR/packages/clip.xml" ]]; then
-        cat > "$_MIME_DIR/packages/clip.xml" << 'MIMEEOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-clip">
-    <comment>Clip Studio Paint file</comment>
-    <glob pattern="*.clip"/>
-  </mime-type>
-</mime-info>
-MIMEEOF
-        update-mime-database "$_MIME_DIR" 2>/dev/null || true
-    fi
-
-    _THUMB_DIR="$HOME/.local/share/thumbnailers"
-    mkdir -p "$_THUMB_DIR"
-    if [[ ! -f "$_THUMB_DIR/clip.thumbnailer" ]]; then
-        cat > "$_THUMB_DIR/clip.thumbnailer" << THUMBEOF
-[Thumbnailer Entry]
-TryExec=$THUMBNAILER_BIN
-Exec=$THUMBNAILER_BIN %i %o
-MimeType=application/x-clip;
-THUMBEOF
-    fi
-    ok ".clip thumbnails + MIME type"
-fi
+_install_clip_files
 
 fi
 
@@ -1874,9 +1913,10 @@ echo ""
 echo -e "  ${AMBER}tips${RESET}"
 echo -e "    ${DIM}pen pressure${RESET}  Preferences > Tablet > mouse mode"
 echo -e "    ${DIM}size${RESET}          follows your desktop's scaling; or CSPENGUIN_DPI=144 in ~/.config/cspenguin.conf"
-echo -e "    ${DIM}thumbnails${RESET}    enable in file manager preview settings"
+echo -e "    ${DIM}.clip files${RESET}   previews: enable them in your file manager's settings"
 echo -e "                   (Dolphin: Configure Dolphin > Interface > Previews"
 echo -e "                    > tick \"Clip Studio Paint File\", then restart Dolphin)"
+echo -e "                  image viewers show them after the next login"
 echo ""
 echo -e "  ${DIM}something not working? open an issue at${RESET}"
 echo -e "  ${DIM}https://github.com/parka6060/CSPenguin-Installer${RESET}"

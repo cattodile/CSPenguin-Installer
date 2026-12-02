@@ -12,7 +12,10 @@ DESKTOP_STUDIO="$HOME/.local/share/applications/clipstudio.desktop"
 THUMBNAILER_BIN="$HOME/.local/bin/clip-thumbnailer"
 THUMBNAILER_ENTRY="$HOME/.local/share/thumbnailers/clip.thumbnailer"
 MIME_FILE="$HOME/.local/share/mime/packages/clip.xml"
+CLIP_VIEW_ENTRY="$HOME/.local/share/applications/cspenguin-clip-view.desktop"
+CLIP_ENVIRONMENT="$HOME/.config/environment.d/60-cspenguin.conf"
 SETTINGS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/cspenguin.conf"
+VIEW_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/cspenguin"
 _desktop_dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 [[ -n "$_desktop_dir" && "$_desktop_dir" != "$HOME" ]] || _desktop_dir="$HOME/Desktop"
 
@@ -42,7 +45,7 @@ echo "  - Wine prefix: $WINEPREFIX"
 echo "  - Launcher + bundled Wine: $LAUNCHER_DIR"
 echo "  - Desktop entries"
 echo "  - Thumbnailer: $THUMBNAILER_BIN"
-echo "  - MIME type, thumbnailer entry"
+echo "  - MIME type, thumbnailer entry, image viewer plugin, icons"
 echo "  - Your settings: $SETTINGS_FILE"
 echo "  - Wineserver service, esync config"
 echo "  - KDE window rules (if any)"
@@ -74,7 +77,13 @@ remove_dir "$DOWNLOAD_CACHE" "download cache"
 # thumbnailer
 remove_file "$THUMBNAILER_BIN" "clip-thumbnailer"
 remove_file "$THUMBNAILER_ENTRY" "thumbnailer entry"
+
+# .clip files in image viewers, icons
+remove_file "$CLIP_VIEW_ENTRY" "image viewer entry"
+remove_file "$CLIP_ENVIRONMENT" "Qt plugin path"
 remove_file "$SETTINGS_FILE" "settings"
+remove_dir "$VIEW_CACHE" "converted pictures"
+rm -f "$HOME"/.local/share/icons/hicolor/{256x256,512x512}/apps/{clipstudio,clipstudiopaint}.png
 
 # mime type
 if [[ -f "$MIME_FILE" ]]; then

@@ -89,6 +89,12 @@ check "MIME type: clip.xml" "$HOME/.local/share/mime/packages/clip.xml"
 check "thumbnailer entry" "$HOME/.local/share/thumbnailers/clip.thumbnailer"
 check "desktop helper (file dialogs)" "$LAUNCHER_DIR/bin/csp-desktop"
 command -v python3 >/dev/null && ok "python3" || warn "python3 not found: Wine's own file dialogs are used"
+check "clip-image (.clip files in image viewers)" "$LAUNCHER_DIR/bin/clip-image"
+if [[ -e "$LAUNCHER_DIR/qt6/imageformats/libcspenguin-clip.so" ]]; then
+    [[ "${QT_PLUGIN_PATH:-}" == *cspenguin* ]] && ok "Qt image viewer plugin" || info "Qt image viewer plugin: active after the next login"
+else
+    info "no Qt image viewer plugin (it needs Qt 6 development files when installing)"
+fi
 
 echo ""
 echo "[wineserver service]"

@@ -3,6 +3,9 @@
 
   csp-desktop dialog BASE                 the desktop's own file dialog: KDE's through kdialog, all others through
                                           xdg-desktop-portal. dcomp.dll starts this, see csp_dialogs.cpp
+  csp-desktop icon PROGRAM.exe OUT.png    the program's largest icon; marked-icon adds a small house to it
+  csp-desktop view FILE.clip              the whole picture in the image viewer (as a PNG, removed after a day)
+  csp-desktop associate NAME.desktop ...  offers these programs for .clip files, where they are installed
 
 `dialog` reads BASE.ask, lines "key<TAB>value" up to an empty line:
   kind open|save|folder    title TEXT    parent X-WINDOW-ID (hex)    place X Y WIDTH HEIGHT (of the parent)
@@ -10,7 +13,7 @@
 puts its process id into BASE.run, and the answer into BASE.answer, fields that end in a 0 byte: "ok", number of the
 filter used (0: unknown), path, path, ...; or "cancel"; or "failed", reason: then the caller shows Wine's dialog.
 """
-import os, shutil, socket, struct, subprocess, sys, time
+import os, shutil, socket, struct, subprocess, sys, time, zlib
 from urllib.parse import unquote_to_bytes, urlsplit
 
 PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
@@ -296,6 +299,158 @@ def portal(ask, filters):
     return ["ok", str(next((i for i, f in enumerate(filters, 1) if f[0] == used), 0)), *paths]
 
 
+def png(w, h, pixels):
+    def chunk(name, body):
+        return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+    rows = b"".join(b"\0" + pixels[y * w * 4:(y + 1) * w * 4] for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def unpng(data):
+    """width, height and RGBA of the kind of PNG that icons are"""
+    w, h, *kind = struct.unpack_from(">IIBBBBB", data, 16)
+    if kind != [8, 6, 0, 0, 0]:
+        raise ValueError("another kind of PNG")
+    at, packed = 8, b""
+    while at < len(data):
+        size, name = struct.unpack_from(">I4s", data, at)
+        if name == b"IDAT":
+            packed += data[at + 8:at + 8 + size]
+        at += size + 12
+    raw, out, above = zlib.decompress(packed), bytearray(), bytes(w * 4)
+    for y in range(h):
+        at = y * (w * 4 + 1)
+        how, row = raw[at], bytearray(raw[at + 1:at + 1 + w * 4])
+        for i in range(w * 4 if how else 0):
+            a, b, c = row[i - 4] if i > 3 else 0, above[i], above[i - 4] if i > 3 else 0
+            if how == 4:                                    # Paeth: the neighbour nearest to a + b - c
+                a = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+            row[i] = row[i] + (0, a, b, (a + b) // 2, a)[how] & 255
+        out += row
+        above = row
+    return w, h, out
+
+
+def mark(w, h, pixels):
+    """a small house in the corner: Clip Studio and Paint have the same icon, side by side in a taskbar"""
+    r = w * .235
+    cx, cy = w - r - 1, h - r - 1
+
+    def house(x, y):
+        return (-.52 <= y <= .02 and abs(x) <= (y + .52) * 1.16) or (
+            .02 < y <= .5 and abs(x) <= .42 and not (y > .16 and abs(x) < .13))
+    for y in range(int(cy - r * 1.1), h):
+        for x in range(int(cx - r * 1.1), w):
+            inside = ring = white = 0
+            for k in range(16):
+                dx, dy = (x + (k % 4 + .5) / 4 - cx) / r, (y + (k // 4 + .5) / 4 - cy) / r
+                d = dx * dx + dy * dy
+                ring += d < 1.21
+                inside += d < 1
+                white += d < 1 and house(dx, dy)
+            at = (y * w + x) * 4
+            old = pixels[at + 3] * (16 - ring) / 16         # a clear ring around it sets it off
+            alpha = old + 255 * inside / 16
+            for c, dark in enumerate((52, 58, 70)) if alpha else ():
+                pixels[at + c] = min(255, round((pixels[at + c] * old + (dark * (inside - white) + 255 * white) * 255 / 16) / alpha))
+            pixels[at + 3] = min(255, round(alpha))
+
+
+def icon(program, out, marked=False):
+    """an .exe's largest icon as a PNG"""
+    d = open(program, "rb").read()
+
+    def u(f, o):
+        return struct.unpack_from("<" + f, d, o)
+    pe, = u("I", 60)
+    sections, opt = u("H", pe + 6)[0], u("H", pe + 20)[0]
+    rva, = u("I", pe + 24 + (112 if u("H", pe + 24)[0] == 0x20b else 96) + 16)
+    for i in range(sections):
+        va, size, raw = u("III", pe + 24 + opt + 40 * i + 12)
+        if va <= rva < va + size:
+            base, delta = raw + rva - va, raw - va
+
+    def entries(o):
+        for i in range(sum(u("HH", base + o + 12))):
+            yield u("II", base + o + 16 + 8 * i)
+
+    def first(o):
+        _, to = next(entries(o))
+        return first(to & 0x7fffffff) if to >> 31 else u("II", base + to)
+    kinds = {k: to & 0x7fffffff for k, to in entries(0)}
+    icons = {k: to & 0x7fffffff for k, to in entries(kinds[3])}
+    group = first(kinds[14])[0] + delta                     # the first group is the program's own icon
+    found = [u("BBBBHHIH", group + 6 + 14 * i) for i in range(u("H", group + 4)[0])]
+    best = max(found, key=lambda e: (e[0] or 256, e[5]))
+    at, size = first(icons[best[7]])
+    data = d[at + delta:at + delta + size]
+    if not data.startswith(b"\x89PNG"):
+        head, w, h, _, bits = struct.unpack_from("<IiiHH", data)
+        h //= 2
+        if bits != 32:
+            raise ValueError("no icon in full colour")
+        pixels = bytearray()
+        for y in reversed(range(h)):
+            row = bytearray(data[head + y * w * 4:head + (y + 1) * w * 4])
+            row[0::4], row[2::4] = row[2::4], row[0::4]
+            pixels += row
+        data = png(w, h, pixels)
+    if marked:
+        w, h, pixels = unpng(data)
+        mark(w, h, pixels)
+        data = png(w, h, pixels)
+    with open(out, "wb") as f:
+        f.write(data)
+
+
+def view(file):
+    cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cspenguin/view")
+    os.makedirs(cache, exist_ok=True)
+    for old in os.scandir(cache):
+        if old.name.endswith(".png") and old.is_file(follow_symlinks=False) and time.time() - old.stat().st_mtime > 86400:
+            os.unlink(old.path)
+    if file.startswith("file://"):
+        file = os.fsdecode(unquote_to_bytes(urlsplit(file).path))
+    folder = format(zlib.crc32(os.fsencode(os.path.abspath(file))), "08x")          # two files of one name side by side
+    out = os.path.join(cache, f"{os.path.splitext(os.path.basename(file))[0]}-{folder}.png")
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clip-image")
+    subprocess.run([tool, "export", file, out], check=True)
+    os.execvp("xdg-open", ["xdg-open", out])
+
+
+def associate(names):
+    """adds to [Added Associations] in mimeapps.list; what is there stays, and so does the standard program"""
+    home = os.path.expanduser("~")
+    folders = [os.environ.get("XDG_DATA_HOME") or home + "/.local/share"]
+    folders += (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    names = [n for n in names if any(os.path.exists(f"{f}/applications/{n}") for f in folders)]
+    if not names:
+        return
+    path = os.path.realpath(os.path.join(os.environ.get("XDG_CONFIG_HOME") or home + "/.config", "mimeapps.list"))
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            lines = f.read().split("\n")
+    except FileNotFoundError:
+        lines = [""]
+    head, key = "[Added Associations]", "application/x-clip="
+    if head not in lines:
+        lines = [*lines[:-1], head, *lines[-1:]]
+    at = lines.index(head) + 1
+    end = next((i for i in range(at, len(lines)) if lines[i].startswith("[")), len(lines))
+    line = next((i for i in range(at, end) if lines[i].startswith(key)), None)
+    if line is None:
+        lines.insert(at, key + "clipstudiopaint.desktop;")
+        line = at
+    have = [n for n in lines[line][len(key):].strip().split(";") if n]
+    if all(n in have for n in names):
+        return
+    lines[line] = key + "".join(n + ";" for n in have + [n for n in names if n not in have])
+    with open(path + ".cspenguin", "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("\n".join(lines))
+    os.replace(path + ".cspenguin", path)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "dialog":
         base = sys.argv[2]
@@ -309,5 +464,11 @@ if __name__ == "__main__":
         with open(base + ".tmp", "wb") as f:
             f.write(b"".join(a.encode("utf-8", "surrogateescape") + b"\0" for a in answer))
         os.rename(base + ".tmp", base + ".answer")
+    elif len(sys.argv) == 4 and sys.argv[1] in ("icon", "marked-icon"):
+        icon(*sys.argv[2:], marked=sys.argv[1] == "marked-icon")
+    elif len(sys.argv) == 3 and sys.argv[1] == "view":
+        view(sys.argv[2])
+    elif len(sys.argv) > 2 and sys.argv[1] == "associate":
+        associate(sys.argv[2:])
     else:
         sys.exit(__doc__)
