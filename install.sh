@@ -922,17 +922,6 @@ LAUNCHEOF
         cat << LAUNCHEOF
 CSP_EXE="$CSP_INSTALL_PATH"
 
-# Pre-load material database into page cache to help speed up loading of materials.
-# CSP stores materials as SQLite files under Documents/CELSYS/ (older versions), and AppData.
-_CSP_USER="$WINEPREFIX/drive_c/users/\$(whoami)"
-for _MATS_DIR in "\$_CSP_USER/Documents/CELSYS" "\$_CSP_USER/AppData/Roaming/CELSYS" "\$_CSP_USER/AppData/Local/CELSYS"; do
-    [[ -d "\$_MATS_DIR" ]] || continue
-    find "\$_MATS_DIR" -name "*.sqlite" -o -name "*.db" 2>/dev/null | while read -r _f; do
-        cat "\$_f" > /dev/null 2>&1 &
-    done
-done
-wait
-
 case "\${1:-}" in
     "")                wine "\$CSP_EXE" & ;;
     clipstudiopaint:*) wine "\$CSP_EXE" -url "\$1" & ;;                 # a link in a browser
@@ -983,8 +972,6 @@ LAUNCHEOF
 
 _write_prewarm_service() {
     mkdir -p "$HOME/.config/systemd/user"
-    # Escape the loop variable so it is expanded by the generated service,
-    # not by this installer heredoc (which runs with nounset enabled).
     cat > "$HOME/.config/systemd/user/csp-wineserver.service" << EOF
 [Unit]
 Description=Wine server pre-warm for CSP
@@ -997,7 +984,6 @@ Environment=WINEPREFIX=$WINEPREFIX
 Environment=WINESERVER=$WINESERVER_BIN
 Environment=WINEDEBUG=-all
 ExecStartPre=-$WINESERVER_BIN -k
-ExecStartPre=-/usr/bin/bash -c 'for d in "$WINEPREFIX/drive_c/users/$(whoami)/Documents/CELSYS" "$WINEPREFIX/drive_c/users/$(whoami)/AppData/Roaming/CELSYS" "$WINEPREFIX/drive_c/users/$(whoami)/AppData/Local/CELSYS"; do [ -d "\$d" ] && find "\$d" -type f \( -name "*.sqlite" -o -name "*.db" \) -exec cat {} + > /dev/null 2>&1; done'
 ExecStart=$WINESERVER_BIN -f -p
 Restart=always
 RestartSec=5s

@@ -247,6 +247,7 @@ void csp_windows_init()
     for (auto &p : PROGRAMS) if (file && !_wcsicmp(file + 1, p.exe)) g_prefix = p.classes;
     if (!g_prefix) return;
     csp_dialogs_init();
+    csp_start_init(g_prefix);
     csp_clipboard_init();
     if (GetEnvironmentVariableW(L"CSPENGUIN_WINDOW_FIX", env, ARRAYSIZE(env)) && env[0] == L'0') return;
 

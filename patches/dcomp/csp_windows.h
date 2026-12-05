@@ -5,6 +5,7 @@ void csp_windows_init();                                    // called while the 
 void csp_dialogs_init();
 void csp_clipboard_init();
 void csp_web_init();                                        // on the main window's thread
+void csp_start_init(const WCHAR *name);                   // name: of its main window class and its mutex
 bool csp_hook(const char *dll, const char *name, void *mine, void **orig);  // one function the main program imports
 void csp_log(const char *fmt, ...);                         // to C:\dcomp-csp.log, when CSPENGUIN_LOG=1
 #define CSP_SHAPED "cspenguin_shaped"                       // property of a window that dcomp_csp.cpp has cut to its picture
