@@ -68,6 +68,9 @@ remove_file "$DESKTOP_SHORTCUT_STUDIO" "desktop shortcut (clipstudio)"
 rm -f "$HOME/Desktop/CLIP STUDIO.desktop" 2>/dev/null
 rm -rf "$HOME/.local/share/applications/wine/Programs/CLIP STUDIO" 2>/dev/null
 
+# KDE window rule of earlier versions (before the launcher dir: the helper lies there)
+"$LAUNCHER_DIR/bin/csp-desktop" forget-window-rule 2>/dev/null || true
+
 # launcher dir (includes bundled wine, dcomp.dll, launch scripts)
 remove_dir "$LAUNCHER_DIR" "launcher + bundled wine"
 
@@ -104,22 +107,6 @@ remove_file "$HOME/.config/systemd/user.conf.d/cspenguin-limits.conf" "esync sys
 if [[ -f "/etc/security/limits.d/cspenguin.conf" ]]; then
     sudo rm -f "/etc/security/limits.d/cspenguin.conf" 2>/dev/null && ok "esync limits.d config removed" \
         || warn "could not remove /etc/security/limits.d/cspenguin.conf (needs root)"
-fi
-
-# KDE window rules
-_kwinrc="$HOME/.config/kwinrulesrc"
-if [[ -f "$_kwinrc" ]] && grep -q "CSPenguin:" "$_kwinrc" 2>/dev/null; then
-    # find and remove CSPenguin rule groups
-    _rules_removed=0
-    for _group in $(grep -B1 "CSPenguin:" "$_kwinrc" | grep '^\[' | tr -d '[]'); do
-        sed -i "/^\[$_group\]/,/^\[/{ /^\[$_group\]/d; /^\[/!d; }" "$_kwinrc"
-        _rules_removed=$((_rules_removed + 1))
-    done
-    if [[ $_rules_removed -gt 0 ]]; then
-        qdbus org.kde.KWin /KWin reconfigure 2>/dev/null || \
-            dbus-send --type=method_call --dest=org.kde.KWin /KWin org.kde.KWin.reconfigure 2>/dev/null || true
-        ok "KDE window rules removed ($_rules_removed rules)"
-    fi
 fi
 
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true

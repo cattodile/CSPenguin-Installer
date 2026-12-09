@@ -6,6 +6,7 @@
   csp-desktop icon PROGRAM.exe OUT.png    the program's largest icon; marked-icon adds a small house to it
   csp-desktop view FILE.clip              the whole picture in the image viewer (as a PNG, removed after a day)
   csp-desktop associate NAME.desktop ...  offers these programs for .clip files, where they are installed
+  csp-desktop forget-window-rule          removes the KDE window rule that earlier versions of the installer made
 
 `dialog` reads BASE.ask, lines "key<TAB>value" up to an empty line:
   kind open|save|folder    title TEXT    parent X-WINDOW-ID (hex)    place X Y WIDTH HEIGHT (of the parent)
@@ -13,7 +14,7 @@
 puts its process id into BASE.run, and the answer into BASE.answer, fields that end in a 0 byte: "ok", number of the
 filter used (0: unknown), path, path, ...; or "cancel"; or "failed", reason: then the caller shows Wine's dialog.
 """
-import os, shutil, socket, struct, subprocess, sys, time, zlib
+import os, re, shutil, socket, struct, subprocess, sys, time, zlib
 from urllib.parse import unquote_to_bytes, urlsplit
 
 PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
@@ -451,6 +452,37 @@ def associate(names):
     os.replace(path + ".cspenguin", path)
 
 
+def forget_window_rule():
+    path = os.path.realpath(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kwinrulesrc"))
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return
+    groups, gone = re.split(r"(?m)^(?=\[)", text), []
+    for g in groups[:]:
+        if re.search(r"(?m)^Description=CSPenguin:", g):
+            gone.append(g[1:g.index("]")])
+            groups.remove(g)
+    if not gone:
+        return
+    for i, g in enumerate(groups):
+        if g.startswith("[General]"):
+            def keep(m):
+                left = [r for r in m[2].split(",") if r and r not in gone]
+                return m[1] + ",".join(left)
+            g = re.sub(r"(?m)^((?:rules|Order)=)(.*)$", keep, g)
+            groups[i] = re.sub(r"(?m)^count=(\d+)$", lambda m: f"count={max(0, int(m[1]) - len(gone))}", g)
+    with open(path + ".cspenguin", "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("".join(groups))
+    os.replace(path + ".cspenguin", path)
+    print("removed the old window rule")
+    try:
+        Bus().call("org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure")
+    except OSError:
+        pass                                                # not in KDE now: it reads the file at the next start
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "dialog":
         base = sys.argv[2]
@@ -470,5 +502,7 @@ if __name__ == "__main__":
         view(sys.argv[2])
     elif len(sys.argv) > 2 and sys.argv[1] == "associate":
         associate(sys.argv[2:])
+    elif sys.argv[1:] == ["forget-window-rule"]:
+        forget_window_rule()
     else:
         sys.exit(__doc__)
