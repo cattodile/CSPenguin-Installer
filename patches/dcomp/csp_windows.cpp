@@ -100,6 +100,10 @@ static LRESULT CALLBACK window_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_SHOWWINDOW && wp && h != g_main && (GetWindowLongW(h, GWL_STYLE) & WS_MAXIMIZEBOX))
         SetTimer(h, (UINT_PTR)redraw_once, 200, redraw_once);
 
+    if (h != g_main && (msg == WM_SHOWWINDOW || msg == WM_DESTROY) && (GetWindowLongW(h, GWL_STYLE) & WS_MAXIMIZEBOX))
+        csp_tablet_window(h, msg == WM_SHOWWINDOW && wp);
+    lp = csp_tablet_message(msg, lp);
+
     LRESULT ret = CallWindowProcW(g_proc, h, msg, wp, lp);
     if (msg == WM_GETMINMAXINFO && (GetWindowLongW(h, GWL_STYLE) & WS_MAXIMIZEBOX)) {
         // Maximised is the work area, which is where the window manager puts it, not that and a frame around it
@@ -249,6 +253,7 @@ void csp_windows_init()
     csp_dialogs_init();
     csp_start_init(g_prefix);
     csp_clipboard_init();
+    if (g_prefix == PROGRAMS[0].classes) csp_tablet_init();
     if (GetEnvironmentVariableW(L"CSPENGUIN_WINDOW_FIX", env, ARRAYSIZE(env)) && env[0] == L'0') return;
 
     static const struct { const char *name; void *mine; void **orig; } hooks[] = {
