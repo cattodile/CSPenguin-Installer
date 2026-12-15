@@ -253,7 +253,7 @@ void csp_windows_init()
     csp_dialogs_init();
     csp_start_init(g_prefix);
     csp_clipboard_init();
-    if (g_prefix == PROGRAMS[0].classes) csp_tablet_init();
+    if (g_prefix == PROGRAMS[0].classes) csp_tablet_init(), csp_3d_init();
     if (GetEnvironmentVariableW(L"CSPENGUIN_WINDOW_FIX", env, ARRAYSIZE(env)) && env[0] == L'0') return;
 
     static const struct { const char *name; void *mine; void **orig; } hooks[] = {
