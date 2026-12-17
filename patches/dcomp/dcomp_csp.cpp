@@ -298,6 +298,7 @@ static void install_hook(IDXGIFactory2 *factory)
         LOG("hook: VirtualProtect[15] failed %lu", GetLastError());
     }
 
+    csp_vblank_init(factory);
     g_hooked = true;
     LOG("hooks installed: vtbl[10]=CreateSwapChain vtbl[15]=CreateSwapChainForHwnd vtbl[24]=CreateSwapChainForComposition");
 }

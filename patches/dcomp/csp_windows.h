@@ -7,6 +7,8 @@ void csp_dialogs_init();
 void csp_clipboard_init();
 void csp_3d_init();
 void csp_web_init();                                        // on the main window's thread
+struct IDXGIFactory2;
+void csp_vblank_init(IDXGIFactory2 *factory);
 void csp_start_init(const WCHAR *name);                   // name: of its main window class and its mutex
 bool csp_hook(const char *dll, const char *name, void *mine, void **orig);  // one function the main program imports
 void csp_tablet_window(HWND h, bool shown);                 // a window beside the main one comes or goes
