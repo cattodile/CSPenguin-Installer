@@ -251,6 +251,7 @@ void csp_windows_init()
     for (auto &p : PROGRAMS) if (file && !_wcsicmp(file + 1, p.exe)) g_prefix = p.classes;
     if (!g_prefix) return;
     csp_dialogs_init();
+    csp_video_init();
     csp_start_init(g_prefix);
     csp_clipboard_init();
     if (g_prefix == PROGRAMS[0].classes) csp_tablet_init(), csp_3d_init();

@@ -5,6 +5,12 @@ void csp_windows_init();                                    // called while the 
 void csp_tablet_init();
 void csp_dialogs_init();
 void csp_clipboard_init();
+bool csp_video_on();
+void csp_video_named(const std::wstring &path);             // the name that was chosen for a movie, or none
+void csp_video_init();                                      // after csp_dialogs_init: it needs the helper
+bool csp_run_helper(const std::wstring &arguments);         // csp-desktop, see csp_dialogs.cpp
+std::string csp_unix_path(const std::wstring &path);
+std::wstring csp_wide(const std::string &utf8);
 void csp_3d_init();
 void csp_web_init();                                        // on the main window's thread
 struct IDXGIFactory2;

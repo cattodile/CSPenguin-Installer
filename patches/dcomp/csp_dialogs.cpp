@@ -200,6 +200,46 @@ static bool replace_it(HWND owner, const std::wstring &path)
                        L"CLIP STUDIO", MB_YESNO | MB_ICONEXCLAMATION) == IDYES;
 }
 
+#define AVI2 L".avi2.avi"                                   // the file is called .avi, this only tells the two apart
+
+/* More kinds of movies than Paint knows: csp-desktop goes by the end of the name, see csp_video.cpp */
+static DWORD add_movie_formats(std::vector<Filter> &filters)
+{
+    static const struct { const WCHAR *codec, *label, *patterns; } more[] = {
+        {L"h264", L"MP4 H.264 hardware", L"*.h264.mp4"}, {L"h265", L"MP4 H.265 hardware", L"*.h265.mp4"}, {L"av1", L"MP4 AV1 hardware", L"*.av1.mp4"},
+        {L"", L"MKV H.264 software", L"*.mkv"},
+        {L"h264", L"MKV H.264 hardware", L"*.h264.mkv"}, {L"h265", L"MKV H.265 hardware", L"*.h265.mkv"}, {L"av1", L"MKV AV1 hardware", L"*.av1.mkv"},
+    };
+    WCHAR can[64];                                          // what the installer found: "h264 h265 av1", or "none"
+    DWORD n = GetEnvironmentVariableW(L"CSPENGUIN_MOVIE_FORMATS", can, 64);
+    DWORD mp4 = 0, avi = 0;
+    for (DWORD i = 0; i < filters.size(); i++) {
+        if (lower(filters[i].patterns) == L"*.mp4") mp4 = i + 1;
+        if (lower(filters[i].patterns) == L"*.avi") avi = i + 1;
+    }
+    if (!mp4) return 0;
+    filters[mp4 - 1].label = L"MP4 H.264 software";
+    for (auto &f : more) if (!n || n >= 64 || wcsstr(can, f.codec)) filters.push_back({f.label, f.patterns});
+    if (avi) {                                              // Paint's own AVI export fails with Wine. ffmpeg changes to 2.0 at 1 GB
+        filters[avi - 1].label = L"AVI 1.0 software, up to 1 GB";
+        filters.push_back({L"AVI 2.0 software, over 1 GB", L"*" AVI2});
+    }
+    return mp4;
+}
+
+#define MEMORY HKEY_CURRENT_USER, L"Software\\CSPenguin", L"MovieFormat"
+
+/* The kind of movie chosen last time, by its patterns; H.264 software if this computer does not offer it any more */
+static DWORD last_movie_format(const std::vector<Filter> &filters, DWORD mp4, DWORD current)
+{
+    WCHAR last[64];
+    DWORD size = sizeof last;
+    if (RegGetValueW(MEMORY, RRF_RT_REG_SZ, nullptr, last, &size)) return current;
+    for (DWORD i = 0; i < filters.size(); i++) if (filters[i].patterns == last) return i + 1;
+    return mp4;
+}
+
+/* -1: not possible, show Wine's */
 static int file_dialog(OPENFILENAMEW *o, bool save)
 {
     if (g_helper.empty() || (o->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) || !o->lpstrFile || o->nMaxFile < 2)
@@ -210,6 +250,7 @@ static int file_dialog(OPENFILENAMEW *o, bool save)
         p += label.size() + patterns.size() + 2;
         filters.push_back({label, patterns});
     }
+    DWORD own_filters = (DWORD)filters.size(), movie = save && csp_video_on() ? add_movie_formats(filters) : 0;
     std::wstring name = o->lpstrFile, folder = o->lpstrInitialDir ? o->lpstrInitialDir : L"";
     size_t cut = name.find_last_of(L"\\/");
     if (cut != std::wstring::npos) {
@@ -217,10 +258,11 @@ static int file_dialog(OPENFILENAMEW *o, bool save)
         name = name.substr(cut + 1);
     }
     if (!is_folder(folder)) folder = g_folder;
-    DWORD filter = o->nFilterIndex;
-    std::wstring settled;
+    DWORD filter = movie ? last_movie_format(filters, movie, o->nFilterIndex) : o->nFilterIndex;
     bool multiple = !save && (o->Flags & OFN_ALLOWMULTISELECT);
     std::vector<std::wstring> paths;
+    std::wstring settled;
+    bool avi = false;
     for (;;) {
         std::string q = std::string("kind\t") + (save ? "save" : "open") + "\ntitle\t" + utf8(o->lpstrTitle ? o->lpstrTitle : L"")
                         + "\nfolder\t" + to_unix(folder) + "\nname\t" + utf8(name) + "\ncurrent\t" + std::to_string(filter) + "\n";
@@ -228,7 +270,10 @@ static int file_dialog(OPENFILENAMEW *o, bool save)
         for (auto &f : filters) q += "filter\t" + utf8(f.label) + "\t" + utf8(f.patterns) + "\n";
         Strings answer;
         if (!ask(o->hwndOwner, q, answer)) return -1;
-        if (answer[0] == "cancel" || answer.size() < 3) return FALSE;
+        if (answer[0] == "cancel" || answer.size() < 3) {
+            if (movie) csp_video_named(L"");
+            return FALSE;
+        }
         paths.clear();
         for (size_t i = 2; i < answer.size(); i++) {
             paths.push_back(to_dos(answer[i]));
@@ -243,6 +288,9 @@ static int file_dialog(OPENFILENAMEW *o, bool save)
         filter = used;
         settle_format(paths[0], filter, before, filters, o->lpstrDefExt);
         settled = paths[0];
+        std::wstring end = lower(settled);
+        avi = movie && extension(end) == L".avi";
+        if (avi && end.size() > wcslen(AVI2) && !end.compare(end.size() - wcslen(AVI2), wcslen(AVI2), AVI2)) paths[0].erase(paths[0].size() - 9, 5);
         if (paths[0] == chosen || !(o->Flags & OFN_OVERWRITEPROMPT) || GetFileAttributesW(paths[0].c_str()) == INVALID_FILE_ATTRIBUTES
             || replace_it(o->hwndOwner, paths[0])) break;                                       // else the desktop has asked already
         cut = settled.find_last_of(L'\\');
@@ -250,6 +298,16 @@ static int file_dialog(OPENFILENAMEW *o, bool save)
         name = settled.substr(cut + 1);
     }
 
+    if (movie) {
+        std::wstring chosen;                                // *.mp4 also fits x.h265.mp4: the longest one counts
+        for (auto &f : filters) if (covers(f, settled) && f.patterns.size() > chosen.size()) chosen = f.patterns;
+        if (!chosen.empty()) RegSetKeyValueW(MEMORY, REG_SZ, chosen.c_str(), (DWORD)((chosen.size() + 1) * sizeof(WCHAR)));
+    }
+    if (movie && (avi || filter > own_filters || extension(paths[0]) == L".mkv")) {
+        filter = movie;
+        if (extension(paths[0]) != L".mp4") paths[0] += L".mp4";
+    }
+    if (movie && filter == movie) csp_video_named(paths[0]);
     std::wstring out = paths[0];
     cut = out.find_last_of(L'\\') + 1;
     g_folder = out.substr(0, cut);
@@ -365,6 +423,27 @@ static HINSTANCE WINAPI my_ShellExecuteW(HWND h, LPCWSTR verb, LPCWSTR file, LPC
         return o_ShellExecuteW(h, L"open", L"winebrowser.exe", quoted.c_str(), nullptr, show);
     }
     return o_ShellExecuteW(h, verb, file, args, dir, show);
+}
+
+std::string csp_unix_path(const std::wstring &path) { return to_unix(path); }
+
+std::wstring csp_wide(const std::string &s)
+{
+    std::wstring out(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &out[0], (int)out.size());
+    return out;
+}
+
+bool csp_run_helper(const std::wstring &arguments)
+{
+    if (g_helper.empty()) return false;
+    std::wstring cmd = L"\"" + g_helper + L"\" " + arguments;
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(g_helper.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return true;
 }
 
 void csp_dialogs_init()

@@ -6,6 +6,9 @@
   csp-desktop icon PROGRAM.exe OUT.png    the program's largest icon; marked-icon adds a small house to it
   csp-desktop view FILE.clip              the whole picture in the image viewer (as a PNG, removed after a day)
   csp-desktop associate NAME.desktop ...  offers these programs for .clip files, where they are installed
+  csp-desktop encode PORT TOKEN           makes the movies that Paint exports, with ffmpeg; see csp_video.cpp
+  csp-desktop convert BITRATE FILE.mp4    turns a finished movie into what its name says
+  csp-desktop encoders                    what the graphics card can encode: some of "h264 h265 av1", or "none"
   csp-desktop forget-window-rule          removes the KDE window rule that earlier versions of the installer made
 
 `dialog` reads BASE.ask, lines "key<TAB>value" up to an empty line:
@@ -14,7 +17,7 @@
 puts its process id into BASE.run, and the answer into BASE.answer, fields that end in a 0 byte: "ok", number of the
 filter used (0: unknown), path, path, ...; or "cancel"; or "failed", reason: then the caller shows Wine's dialog.
 """
-import os, re, shutil, socket, struct, subprocess, sys, time, zlib
+import glob, itertools, os, re, shutil, socket, struct, subprocess, sys, time, zlib
 from urllib.parse import unquote_to_bytes, urlsplit
 
 PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
@@ -483,6 +486,230 @@ def forget_window_rule():
         pass                                                # not in KDE now: it reads the file at the next start
 
 
+ENCODERS = {
+    "h264": ("h264_nvenc", "h264_vaapi", "h264_qsv", "libx264", "libopenh264"),
+    "h265": ("hevc_nvenc", "hevc_vaapi", "hevc_qsv", "libx265"),
+    "av1": ("av1_nvenc", "av1_vaapi", "av1_qsv", "libsvtav1", "libaom-av1"),
+    "avi": ("rawvideo",),
+}
+CONTAINER = {".mp4": ["-movflags", "+faststart"], ".mkv": ["-cluster_time_limit", "1000", "-flush_packets", "1"], ".avi": []}
+
+
+def movie_format(path):
+    """Codec, wishes for the encoder and file. walk.h265.mp4: by the graphics card, if it can. walk.mp4: as CSPENGUIN_VIDEO says, or
+    H.264 by the processor. walk.mkv.mp4 becomes walk.mkv, walk.avi.mp4 walk.avi (Paint only knows .mp4)."""
+    if path.lower().endswith(".avi.mp4"):
+        return "avi", [], path[:-4]
+    words = os.environ.get("CSPENGUIN_VIDEO", "").lower().split()
+    name = re.search(r"\.(h264|h265|av1)(\.mkv)?\.mp4$", path.lower())
+    if not name and not words:
+        words = ["h264", "cpu"]
+    kind = name[1] if name else next((k for w in words for k, names in ENCODERS.items() if w == k or w in names), "h264")
+    return kind, words, path[:-4] if path.lower().endswith(".mkv.mp4") else path
+
+
+def find_ffmpeg(env):
+    """the system's ffmpeg, and the one that install.sh has put beside this program where that was missing or cannot do H.264"""
+    beside = glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ffmpeg-*"))
+    found = (shutil.which("ffmpeg", path=p) for p in [env.get("PATH"), *beside])
+    return [f for f in found if f and os.path.exists(os.path.join(os.path.dirname(f), "ffprobe"))]
+
+
+def movie_encoder(env, kind, words, size, rate, bits):
+    """program, name and arguments of the first encoder that can really make such a movie: ffmpeg also lists those of other cards"""
+    for ffmpeg, name in itertools.product(find_ffmpeg(env), sorted(ENCODERS[kind], key=lambda n: n not in words)):
+        if ("gpu" if name.startswith("lib") else "cpu") in words:
+            continue
+        for card in sorted(glob.glob("/dev/dri/renderD*")) if "vaapi" in name else [""]:
+            before = ["-vaapi_device", card] if card else []
+            after = (["-vf", "format=nv12,hwupload"] if card else ["-pix_fmt", "yuv420p"]) + ["-c:v", name]
+            if name != "rawvideo":
+                after += ["-b:v", str(bits)]
+            if name not in ("rawvideo", "libsvtav1", "libaom-av1"):
+                after += ["-maxrate", str(bits * 2), "-bufsize", str(bits * 4)]
+            if name == "libaom-av1":
+                after += ["-cpu-used", "6", "-row-mt", "1"]
+            test = [ffmpeg, "-v", "error", "-nostdin", *before, "-f", "lavfi", "-i", f"color=s={size}:r={rate}", "-frames:v", "3", *after]
+            try:
+                if not subprocess.run([*test, "-f", "null", "-"], env=env, capture_output=True, timeout=15).returncode:
+                    return ffmpeg, name, before, after
+            except subprocess.TimeoutExpired:
+                pass
+    return None
+
+
+COPIED = b"the finished movie lies beside this file\n"
+
+
+def was_copied(path, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if os.path.exists(path) and os.path.getsize(path) == len(COPIED):
+            with open(path, "rb") as f:
+                if f.read() == COPIED:
+                    os.remove(path)
+                    return True
+        time.sleep(0.1)
+    return False
+
+
+def encode(port, token):
+    """Reads lines "key<TAB>values" up to an empty one, then pieces: v (frame), s (sound), e (end) or c (cancelled), length, data.
+    MKV and AVI play up to where they stop, so they are written beside their later place: a crash leaves them there."""
+    link = socket.create_connection(("127.0.0.1", port), timeout=10)
+    link.settimeout(None)
+    link.sendall(token.encode() + b"\n")
+    source = link.makefile("rb")
+    job = dict(line.decode("utf-8", "surrogateescape").rstrip("\n").split("\t", 1) for line in iter(source.readline, b"\n") if line)
+    env, path = clean_environment(), job["path"]
+    width, height, up, down, bits = map(int, job["video"].split())
+    kind, words, target = movie_format(job["name"])
+    size, rate = f"{width}x{height}", f"{up}/{down}"
+    for kind, words in (kind, words), ("h264", words), ("h264", []):                    # rather another one than none
+        found = movie_encoder(env, kind, words, size, rate, bits or 5000000)
+        if found:
+            break
+    if not found:
+        return link.sendall(b"no encoder for %s\n" % kind.encode())
+    ffmpeg, name, before, after = found
+    named = job["name"] != path
+    stem, end = os.path.splitext(target)
+    unfinished = f"{stem} (unfinished){end}"
+    hidden = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}")
+    live = named and end != ".mp4"
+    movie, sound = unfinished if live else f"{hidden}.video{end}", f"{hidden}.sound"
+    both = os.path.join(os.path.dirname(movie), f".{os.path.basename(target)}.{os.getpid()}{end}")
+    quiet = [ffmpeg, "-v", "error", "-y"]
+    flags = CONTAINER[end]
+    command = [*quiet, *before, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", size, "-r", rate, "-i", "pipe:0", *after]
+    answer, last, keep = "stopped", b"", live
+    try:
+        with open(sound, "wb") as sound_file:
+            if kind == "h265":
+                # the headers a graphics card gives beside its H.265 stream can be wrong, those inside are right: read them from there
+                run = [subprocess.Popen([*command, "-f", "mpegts", "pipe:1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)]
+                tag = ["-tag:v", "hvc1"] if end == ".mp4" else []                       # Apple's players want it
+                run.append(subprocess.Popen([*quiet, "-i", "pipe:0", "-c", "copy", *tag, *flags, movie], stdin=run[0].stdout, env=env))
+                run[0].stdout.close()
+            else:
+                run = [subprocess.Popen([*command, *flags, movie], stdin=subprocess.PIPE, env=env)]
+            link.sendall(b"ok %s\n" % name.encode())
+            while last not in (b"e", b"c"):
+                head = source.read(5)
+                last = head[:1]
+                data = source.read(int.from_bytes(head[1:], "little"))
+                if len(head) < 5 or last in b"ec":          # nothing more comes when Paint has crashed
+                    break
+                (run[0].stdin if last == b"v" else sound_file).write(data)
+        if last == b"c":
+            keep = False
+            for r in run:
+                r.kill()
+            return
+        run[0].stdin.close()
+        for r in run:
+            if r.wait():
+                raise OSError(f"ffmpeg ended with {r.returncode}")
+        done = movie
+        if os.path.getsize(sound):
+            hertz, channels, sound_bits = job["sound"].split()
+            codec = ["-c:a", "pcm_s16le"] if end == ".avi" else ["-c:a", "aac", "-b:a", sound_bits]
+            subprocess.run([*quiet, "-nostdin", "-i", movie, "-f", "s16le", "-ar", hertz, "-ac", channels, "-i", sound, "-c:v", "copy", *codec, *flags, *(["-tag:v", "hvc1"] if kind == "h265" and end == ".mp4" else []), both], env=env, check=True)
+            done = both
+        if last != b"e":
+            if named and done != unfinished:
+                shutil.move(done, unfinished)
+            return
+        keep = False
+        if live:
+            if done != movie:
+                os.replace(done, movie)
+            with open(path, "wb") as f:
+                f.write(COPIED)
+            link.sendall(b"ok\n")
+            if was_copied(job["name"]):                     # Paint ends a cancelled movie the same way, but does not copy it
+                os.replace(movie, target)
+            else:
+                os.remove(movie)
+            return
+        else:
+            os.replace(done, path if named else target)
+            if not named and target != path and os.path.exists(path) and not os.path.getsize(path):
+                os.remove(path)                             # the empty walk.mkv.mp4 that Paint has made
+        answer = "ok"
+    except (OSError, subprocess.SubprocessError) as e:
+        answer = f"{type(e).__name__}: {e}"
+    finally:
+        for p in (sound, both, *(() if keep else (movie,))):
+            if os.path.exists(p):
+                os.remove(p)
+        try:
+            link.sendall(answer.encode() + b"\n")
+        except OSError:
+            pass
+
+
+def is_complete(path):
+    """an MP4 file consists of boxes, each begins with its length: is the last one there?"""
+    at, seen = 0, set()
+    try:
+        with open(path, "rb") as f:
+            total = os.fstat(f.fileno()).st_size
+            while at < total:
+                f.seek(at)
+                size, name = struct.unpack(">I4s", f.read(8))
+                size = struct.unpack(">Q", f.read(8))[0] if size == 1 else size or total - at
+                at += max(size, 8)
+                seen.add(name)
+    except (OSError, struct.error):
+        return False
+    return at == total and {b"moov", b"mdat"} <= seen
+
+
+def convert(bits, path):
+    """Paint makes movies in a temporary file and copies them to FILE: a timelapse even before it asks for the name."""
+    env = clean_environment()
+    kind, words, target = movie_format(path)
+    end = time.monotonic() + 60
+    while not is_complete(path):
+        if time.monotonic() > end:
+            return
+        time.sleep(0.2)
+    programs = find_ffmpeg(env)
+    if not programs:
+        return
+    has = subprocess.run([os.path.join(os.path.dirname(programs[0]), "ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,r_frame_rate", "-of",
+                          "default=nw=1", path], env=env, capture_output=True, text=True).stdout
+    has = dict(line.split("=", 1) for line in has.split())
+    same = has["codec_name"].replace("hevc", "h265") == kind
+    if same and target == path:
+        return
+    found = (programs[0], "copy", [], ["-c:v", "copy"]) if same else movie_encoder(env, kind, words, f"{has['width']}x{has['height']}", has["r_frame_rate"], bits)
+    if not found:
+        return
+    ffmpeg, _, before, after = found
+    folder, file = os.path.split(target)
+    form = os.path.splitext(target)[1]
+    part = [os.path.join(folder, f".{file}.{os.getpid()}{e}") for e in (".ts", form)]
+    quiet, flags = [ffmpeg, "-v", "error", "-y", "-nostdin"], [*CONTAINER[form]]
+    sound = ["-c:a", "pcm_s16le" if form == ".avi" else "copy"]
+    if kind == "h265" and form == ".mp4":
+        flags += ["-tag:v", "hvc1"]
+    source = path
+    try:
+        if kind == "h265" and not same:                     # by way of a .ts file for its headers, see encode()
+            subprocess.run([*quiet, *before, "-i", path, *after, "-c:a", "copy", part[0]], env=env, check=True)
+            source, before, after = part[0], [], ["-c:v", "copy"]
+        subprocess.run([*quiet, *before, "-i", source, *after, *sound, *flags, part[1]], env=env, check=True)
+        os.replace(part[1], target)
+        if target != path:
+            os.remove(path)
+    finally:
+        for p in part:
+            if os.path.exists(p):
+                os.remove(p)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "dialog":
         base = sys.argv[2]
@@ -502,6 +729,12 @@ if __name__ == "__main__":
         view(sys.argv[2])
     elif len(sys.argv) > 2 and sys.argv[1] == "associate":
         associate(sys.argv[2:])
+    elif len(sys.argv) == 4 and sys.argv[1] == "encode":
+        encode(int(sys.argv[2]), sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "convert":
+        convert(int(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:] == ["encoders"]:
+        print(" ".join(k for k in ("h264", "h265", "av1") if movie_encoder(clean_environment(), k, ["gpu"], "1280x720", "30", 5000000)) or "none")
     elif sys.argv[1:] == ["forget-window-rule"]:
         forget_window_rule()
     else:

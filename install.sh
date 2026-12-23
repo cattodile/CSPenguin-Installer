@@ -106,6 +106,10 @@ WEBVIEW2_URL="https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservic
 WINE_SHA="b98761339edb5cf9a3f622fa08de2d4b453ab96e2b5d8a612aa3687ea6ec523f"
 FREETYPE_SHA="3aed203838743a8bb5117d0fdce2e394a1d3af6ead0f8741e35354f19a0780d8"
 FREETYPE32_SHA="304e16a9358c377de613352b62f0f9bb2ddb6e9227f1528d59caa01cad9df87a"
+# for exported movies, only installed where the system has none that can do H.264
+FFMPEG_VERSION="8.1.3-2"
+FFMPEG_URL="https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v${FFMPEG_VERSION}/jellyfin-ffmpeg_${FFMPEG_VERSION}_portable_linux64-gpl.tar.xz"
+FFMPEG_SHA="1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6"
 WEBVIEW2_SHA="9f4b90be849ee2fdb1260ff5236bd0faffc5b3e5b48113918ddc6ab031ebbb9e"
 WINETRICKS_URL="https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
 GECKO_VERSION="2.47.4"
@@ -879,6 +883,8 @@ export RADV_PERFTEST=gpl
 export WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-compositing --disable-gpu-vsync --in-process-gpu $1--disable-renderer-accessibility --disable-extensions --disable-component-extensions-with-background-pages --disk-cache-size=33554432 --disable-features=msEdgeSidebar"
 # the desktop's own file dialogs; set it to nothing for Wine's: CSPENGUIN_HELPER= csp-launch.sh
 export CSPENGUIN_HELPER="\${CSPENGUIN_HELPER-$LAUNCHER_DIR/bin/csp-desktop}"
+# what the graphics card can encode; ./install.sh --update looks again
+export CSPENGUIN_MOVIE_FORMATS="\${CSPENGUIN_MOVIE_FORMATS-$MOVIE_FORMATS}"
 
 # Clip Studio's size follows the desktop's scaling (Xft.dpi: 96 = 100 %, 120 = 125 %). CSPENGUIN_DPI: a number, or off.
 # A size that was set in winecfg stays.
@@ -901,6 +907,8 @@ _write_launchers() {
     mkdir -p "$LAUNCHER_DIR/bin"
     ensure_asset "patches/desktop/csp-desktop" "$SCRIPT_DIR/patches/desktop/csp-desktop"
     install -m755 "$SCRIPT_DIR/patches/desktop/csp-desktop" "$LAUNCHER_DIR/bin/csp-desktop"
+    MOVIE_FORMATS="$("$LAUNCHER_DIR/bin/csp-desktop" encoders 2>/dev/null)" || MOVIE_FORMATS=""
+    [[ -z "$MOVIE_FORMATS" ]] || ok "your graphics card encodes: $MOVIE_FORMATS"
     # Wine opens links and folders through xdg-open. The browser must not get Wine's libraries and settings.
     cat > "$LAUNCHER_DIR/bin/xdg-open" << 'LAUNCHEOF'
 #!/usr/bin/env bash
@@ -1066,6 +1074,31 @@ ENVEOF
     fi
     rm -rf "$built"
     update-desktop-database "$data/applications" 2>/dev/null || true
+}
+
+_ffmpeg_ok() {
+    command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 &&
+        ffmpeg -hide_banner -encoders 2>/dev/null | grep -E ' (libx264|libopenh264) ' >/dev/null
+}
+
+_bundle_ffmpeg() {
+    local dir="$LAUNCHER_DIR/ffmpeg-${FFMPEG_VERSION}" tar="$DOWNLOAD_DIR/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+    if _ffmpeg_ok; then
+        ok "ffmpeg for exported movies: your system's"
+        return
+    fi
+    if [[ $DRY_RUN -eq 0 && -x "$dir/ffmpeg" && -x "$dir/ffprobe" ]]; then
+        ok "ffmpeg ${FFMPEG_VERSION} for exported movies"
+        return
+    fi
+    if ! ( download_progress "ffmpeg ${FFMPEG_VERSION}" "$FFMPEG_URL" "$tar" "$FFMPEG_SHA" ); then
+        warn "without ffmpeg, exported movies can lose frames; ./install.sh --update tries again"
+        return
+    fi
+    [[ $DRY_RUN -eq 0 ]] || return 0
+    rm -rf "${LAUNCHER_DIR:?}"/ffmpeg-*
+    mkdir -p "$dir"
+    tar -xJf "$tar" -C "$dir" && ok "ffmpeg ${FFMPEG_VERSION} for exported movies" || warn "could not unpack ffmpeg"
 }
 
 _install_patches() {
@@ -1262,6 +1295,7 @@ if [[ $UPDATE_WINE -eq 1 ]]; then
         _wine_env
         _install_dcomp
         _install_patches
+        _bundle_ffmpeg
         _host_env
 
         _write_launchers
@@ -1609,12 +1643,14 @@ ok "dll overrides + dxvk.conf"
 if [[ $DRY_RUN -eq 1 ]]; then
     ok "dcomp.dll (login/store panels)"
     ok "mfplat + winegstreamer (video export)"
+    _bundle_ffmpeg
     ok "CJK font: WenQuanYi Micro Hei (dry run)"
 else
     mkdir -p "$LAUNCHER_DIR"
 
     _install_dcomp
     _install_patches
+    _bundle_ffmpeg
     install_cjk_font_fix
 fi
 
