@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 WINEPREFIX="${WINEPREFIX:-$HOME/.wine-csp}"
 LAUNCHER_DIR="$HOME/.local/share/cspenguin"
-WINE_BIN="$LAUNCHER_DIR/wine-11.4/bin/wine"
+WINE_VERSION="$(sed -n 's|^export WINESERVER=.*/wine-\([^/]*\)/.*|\1|p' "$LAUNCHER_DIR/csp-launch.sh" 2>/dev/null)"
+WINE_BIN="$LAUNCHER_DIR/wine-${WINE_VERSION:-11.4}/bin/wine"
 SYS32="$WINEPREFIX/drive_c/windows/system32"
 CSP_EXE="$WINEPREFIX/drive_c/Program Files/CELSYS/CLIP STUDIO 1.5/CLIP STUDIO PAINT/CLIPStudioPaint.exe"
+# another folder may have been chosen in the setup
+_exe="$(sed -n 's/^CSP_EXE="\(.*\)"$/\1/p' "$LAUNCHER_DIR/csp-launch.sh" 2>/dev/null)"
+[[ -z "$_exe" ]] || CSP_EXE="$_exe"
 
 ok()   { echo "  + $1"; }
 warn() { echo "  ! $1"; }
@@ -20,7 +24,8 @@ grep -E '^(NAME|VERSION)=' /etc/os-release 2>/dev/null | sed 's/^/  /'
 info "kernel: $(uname -r)"
 info "desktop: ${XDG_CURRENT_DESKTOP:-unknown}"
 if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-    warn "display: Wayland (Wine tablet/pen pressure requires X11 or XWayland)"
+    ok "session: Wayland; Clip Studio runs through XWayland (${DISPLAY:-but DISPLAY is not set})"
+    info "Xft.dpi: $({ xrdb -query || xprop -root RESOURCE_MANAGER | sed 's/\\n/\n/g'; } 2>/dev/null | sed -n 's/.*Xft\.dpi:[^0-9]*\([0-9]*\).*/\1/p' | head -n1)"
 elif [[ -n "${DISPLAY:-}" ]]; then
     ok "display: X11 ($DISPLAY)"
 else
@@ -32,11 +37,11 @@ echo "[bundled wine]"
 if [[ -x "$WINE_BIN" ]]; then
     _ver="$("$WINE_BIN" --version 2>/dev/null)"
     if echo "$_ver" | grep -qi 'staging'; then
-        warn "version: $_ver (staging detected — should be plain wine-11.4)"
+        warn "version: $_ver (staging detected — should be plain wine-$WINE_VERSION)"
     else
         ok "version: $_ver"
     fi
-    if grep -q 'wine-11.4' "$LAUNCHER_DIR/csp-launch.sh" 2>/dev/null; then
+    if [[ -n "$WINE_VERSION" ]]; then
         ok "launch script points to bundled wine"
     else
         warn "launch script may not point to bundled wine"
@@ -62,12 +67,14 @@ if [[ -d "$WINEPREFIX" ]]; then
     else
         warn "dcomp.dll in the prefix differs from the installed one: run install.sh --update"
     fi
+    info "size (LogPixels): $((16#$(sed -n 's/^"LogPixels"=dword:0*//p' "$WINEPREFIX/user.reg" 2>/dev/null | head -n1 | grep . || echo 60))) dpi"
+    info "Clip Studio Paint $(grep -aoP 'F\x00i\x00l\x00e\x00V\x00e\x00r\x00s\x00i\x00o\x00n\x00\x00\x00(\x00\x00)?\K([0-9.]\x00)+' "$CSP_EXE" 2>/dev/null | head -n1 | tr -d '\0')"
     check "mfplat.dll (sys32)" "$SYS32/mfplat.dll"
     check "mfreadwrite.dll (sys32)" "$SYS32/mfreadwrite.dll"
     check "winegstreamer.dll (sys32)" "$SYS32/winegstreamer.dll"
     _wt_log="$WINEPREFIX/winetricks.log"
     if [[ -f "$_wt_log" ]]; then
-        for pkg in corefonts cjkfonts vcrun2022 dotnet48 dxvk vkd3d; do
+        for pkg in corefonts vcrun2022 dotnet48 dxvk vkd3d; do
             grep -qx "$pkg" "$_wt_log" && ok "winetricks: $pkg" || warn "winetricks: $pkg NOT in log"
         done
     else
@@ -98,6 +105,7 @@ if [[ -e "$LAUNCHER_DIR/qt6/imageformats/libcspenguin-clip.so" ]]; then
 else
     info "no Qt image viewer plugin (it needs Qt 6 development files when installing)"
 fi
+[[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/cspenguin.conf" ]] && sed 's/^/  own setting: /' "${XDG_CONFIG_HOME:-$HOME/.config}/cspenguin.conf"
 
 echo ""
 echo "[wineserver service]"
@@ -121,6 +129,9 @@ if command -v vulkaninfo &>/dev/null; then
         || warn "vulkaninfo returned no device info"
 else
     warn "vulkaninfo not found (install vulkan-tools to check)"
+fi
+if command -v glxinfo &>/dev/null; then
+    glxinfo -B 2>/dev/null | grep -E 'OpenGL (renderer|core profile version)' | sed 's/^/  /'
 fi
 
 echo ""
