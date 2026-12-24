@@ -33,7 +33,7 @@ cd CSPenguin-Installer
 ./install.sh
 ```
 
-The script downloads CSP and WebView2, sets up a Wine prefix, installs dependencies, applies patches, and creates desktop entries. You'll walk through the CSP installer when it pops up and pick a version (5.0.4 or 4.1.0) You can also bring your own installer via link or file.
+The script downloads CSP and WebView2, sets up a Wine prefix, installs dependencies, applies patches, and creates desktop entries. You'll walk through the CSP installer when it pops up and pick a version (5.0.4 or 4.1.0) You can also bring your own installer: `./install.sh SETUP`, where SETUP is a file, a folder or a link.
 
 ## Updating
 
@@ -68,15 +68,38 @@ curl -fsSL https://raw.githubusercontent.com/parka6060/CSPenguin-Installer/main/
 ```
 
 
-## Updating KWin Rules
+## Settings
 
-If you're on KDE and the window rules aren't working properly (subwindows/menus appearing behind CSP), or you're not a fan of the main CSP window being forced underneath everything, you can update the KDE Window rules:
+Clip Studio follows your desktop's scaling. Your own settings go into `~/.config/cspenguin.conf`, one per line; updates keep them:
 
-```bash
-./kwin-rules.sh
-```
+| Line | Effect |
+| --- | --- |
+| `CSPENGUIN_DPI=144` | fixed size (96 = 100 %), or `off` to leave it alone |
+| `CSPENGUIN_HELPER=` | Wine's file dialogs instead of the desktop's |
+| `CSPENGUIN_WINDOW_FIX=0` | switches the window fixes off |
+| `CSPENGUIN_TABLET_FIX=0` | switches the pen fix off |
+| `CSPENGUIN_CLIPBOARD_FIX=0` | switches the clipboard fix off |
+| `CSPENGUIN_START_FIX=0` | switches the faster start off |
+| `CSPENGUIN_3D_FIX=0` | switches the fixes for 3D layers off |
+| `CSPENGUIN_WEB_FIX=0` | switches the fix for black web pages off |
+| `CSPENGUIN_VIDEO="h265 cpu"` | codec of the "MP4 H.264 software" and "MKV H.264 software" types: `h264`, `h265` or `av1`, with `cpu` on the processor |
+| `CSPENGUIN_MOVIE_FORMATS="h264 av1"` | hardware formats in the save dialog, instead of those the installer found; `none` for none |
+| `CSPENGUIN_VIDEO_FIX=0` | exports movies with Wine's encoder as before |
+| `CSPENGUIN_VBLANK_FIX=0` | switches off the fix for the thread that kept 40 % of a processor busy |
 
-This will migrate any old rules previous versions created and apply the current configuration.
+Earlier versions made a KDE window rule. It is not needed any more and the installer removes it (`./kwin-rules.sh` does only that).
+
+## Exporting movies and timelapses
+
+The save dialog offers these types. Hardware types are listed only if your graphics card can encode them; `./install.sh --update` looks again.
+
+| Type | Encoded by |
+| --- | --- |
+| MP4 H.264 software, MKV H.264 software | processor |
+| MP4 or MKV with H.264, H.265 or AV1 hardware | graphics card |
+| AVI 1.0 software (up to 1 GB), AVI 2.0 software (over 1 GB) | uncompressed, animations only |
+
+After a crash, an unfinished MKV file can still be played; an MP4 file may be lost.
 
 ## What gets installed
 
@@ -86,11 +109,11 @@ This will migrate any old rules previous versions created and apply the current 
 4. DXVK + VKD3D
 5. WebView2 Runtime (standalone installer)
 6. Wine Gecko (the MSHTML/IE engine) installed into the prefix, so any IE-based UI renders instead of showing a blank/grey page
-7. dcomp.dll + libwinpthread-1.dll, a DirectComposition shim + dependency so WebView2 panels render correctly
-8. mfplat/mfreadwrite/winegstreamer patches for timelapse/video export
+7. dcomp.dll, a DirectComposition shim so WebView2 panels render correctly; it also fixes windows, pen, 3D layers, web pages, file dialogs, clipboard and start
+8. mfplat/mfreadwrite/winegstreamer patches for timelapse/video export, and a pinned ffmpeg if the system has none that can encode H.264
 9. `.clip` file thumbnails via a native thumbnailer binary (must be enabled in your file manager — on Dolphin/KDE: _Configure Dolphin → Interface → Previews_ → tick "Clip Studio Paint File", then restart Dolphin)
-10. `.clip` file association so double-clicking opens CSP
-11. KDE window rules (KDE only) so ribbon bar dropdowns appear on top of CSP instead of behind it. If this doesn't apply properly you can right click your CSP icon in your taskbar or set up window rules yourself!
+10. `.clip` file association so double-clicking opens CSP, "Clip Studio picture (view only)" for any image viewer, and a plugin for Gwenview and other Qt 6 viewers (needs Qt 6 development files, works after the next login)
+11. A small helper (Python 3) for the desktop's own file dialogs, and links from browsers (`clipstudio://`) that open Clip Studio
 12. A wineserver pre-warm service so CSP launches a bit faster
 
 > **Note:** `.clip` file thumbnails need to be **enabled in your file manager's preview settings** — on Dolphin/KDE, open _Configure Dolphin → Interface → Previews_ and tick the "Clip Studio Paint File" entry (after running the installer, restart your file manager).
@@ -110,7 +133,7 @@ Find the installed version with `ls ~/.local/share/cspenguin/wine-*/`.
 
 ## Known issues
 
-- Timelapse should work 100%, but animation export at non-default framerates could break encoding; not thoroughly tested.
+- AVI export is uncompressed and has no transparency.
 - Wine updates require an exact matching timelapse patch set; newer upstream Wine releases are not selected automatically.
 - The installer can take a while, especially if downloading dotnet files.
 
